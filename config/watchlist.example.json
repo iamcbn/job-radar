@@ -1,0 +1,19 @@
+[
+  {"slug": "anthropic", "name": "Anthropic", "ats_type": "greenhouse", "sector": "ai"},
+  {"slug": "databricks", "name": "Databricks", "ats_type": "greenhouse", "sector": "ai"},
+  {"slug": "gitlab", "name": "GitLab", "ats_type": "greenhouse", "sector": "general"},
+  {"slug": "cloudflare", "name": "Cloudflare", "ats_type": "greenhouse", "sector": "telecom"},
+  {"slug": "grafanalabs", "name": "Grafana Labs", "ats_type": "greenhouse", "sector": "general"},
+  {"slug": "wikimedia", "name": "Wikimedia Foundation", "ats_type": "greenhouse", "sector": "general"},
+  {"slug": "elastic", "name": "Elastic", "ats_type": "greenhouse", "sector": "general"},
+  {"slug": "recursionpharmaceuticals", "name": "Recursion", "ats_type": "greenhouse", "sector": "healthcare"},
+  {"slug": "fervoenergy", "name": "Fervo Energy", "ats_type": "greenhouse", "sector": "energy"},
+  {"slug": "spotify", "name": "Spotify", "ats_type": "lever", "sector": "general"},
+  {"slug": "openai", "name": "OpenAI", "ats_type": "ashby", "sector": "ai"},
+  {"slug": "modal", "name": "Modal", "ats_type": "ashby", "sector": "ai"},
+  {"slug": "cohere", "name": "Cohere", "ats_type": "ashby", "sector": "ai"},
+  {"slug": "motherduck", "name": "MotherDuck", "ats_type": "ashby", "sector": "general"},
+  {"slug": "supabase", "name": "Supabase", "ats_type": "ashby", "sector": "general"},
+  {"slug": "langchain", "name": "LangChain", "ats_type": "ashby", "sector": "ai"},
+  {"slug": "posthog", "name": "PostHog", "ats_type": "ashby", "sector": "general"}
+]

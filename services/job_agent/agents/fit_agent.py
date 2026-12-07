@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+from services.job_agent.schemas import FitExtraction
+from services.private_llm.client import PrivateLLMClient
+
+logger = logging.getLogger(__name__)
+
+
+def _extra_body_for(model: str) -> dict[str, Any] | None:
+    return {"chat_template_kwargs": {"enable_thinking": False}} if "qwen3" in model.lower() else None
+
+
+def build_fit_messages(job: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, str]]:
+    """Build FitAgent prompt dynamically from profile.json positioning tiers and work authorization."""
+    tiers = [
+        {"tier": t.get("tier"), "name": t.get("name"), "target_roles": t.get("target_roles", [])}
+        for t in profile.get("positioning_tiers", [])
+    ]
+    auth = profile.get("work_authorization") or {}
+    targeting = profile.get("targeting") or {}
+    compact_profile = {
+        "candidate_summary": profile.get("candidate_summary", ""),
+        "work_authorization": auth,
+        "targeting": {
+            "seniority_level": targeting.get("seniority_level", "junior_associate"),
+            "exclude_senior_titles": targeting.get("exclude_senior_titles", True),
+            "max_required_years": targeting.get("max_required_years", 4),
+        },
+        "positioning_tiers": tiers,
+        "priority_sectors": profile.get("priority_sectors", []),
+        "skills": profile.get("skills", []),
+        "education": profile.get("education", []),
+        "experience": profile.get("experience", []),
+        "projects": profile.get("projects", []),
+        "links": profile.get("links", {}),
+    }
+
+    local_locs = [str(x) for x in (auth.get("local_locations") or []) if str(x).strip()]
+    local_desc = ", ".join(local_locs) if local_locs else "the candidate's local market"
+    allowed_modes = [str(x) for x in (auth.get("allowed_modes") or []) if str(x).strip()]
+    modes_desc = ", ".join(allowed_modes) if allowed_modes else "remote_worldwide, visa_sponsorship, local"
+    seniority = str(targeting.get("seniority_level") or "junior_associate")
+
+    tier_lines = [
+        f"Tier {t.get('tier')}: {t.get('name')} ({', '.join(t.get('target_roles', [])[:4])})"
+        for t in tiers
+    ]
+    tier_summary = "; ".join(tier_lines) if tier_lines else "roles aligned with candidate skills"
+
+    desc = str(job.get("description") or "")[:3500]
+    user_content = (
+        f"Candidate profile:\n{json.dumps(compact_profile, ensure_ascii=False)}\n\n"
+        f"Job:\nCompany: {job.get('company', '')}\n"
+        f"Title: {job.get('title', '')}\n"
+        f"Location: {job.get('location', '')} | is_remote={bool(job.get('is_remote', False))}\n"
+        f"Raw salary field: {job.get('raw_salary_text')}\n"
+        f"Description:\n{desc}"
+    )
+    system = (
+        "Score candidate-role fit, work authorization, disclosed JD compensation, and Path B upside signals. "
+        "Return valid JSON matching the schema.\n"
+        f"- Candidate positioning tiers: {tier_summary}.\n"
+        "- Score 80-100 when closely aligned with top priority tiers and priority_sectors; "
+        "70-85 for strong core target matches, internships, or research fellowships; "
+        "45-69 for stretch roles; 0-40 for off-target roles.\n"
+        f"- Respect candidate seniority ({seniority}): if exclude_senior_titles is true, senior/lead/staff/director "
+        "roles exceeding max_required_years should NOT receive apply_path_a (mark them stretch or skip). "
+        "Do NOT zero out fit_score due to geography; reflect geography in auth_tag.\n"
+        f"- auth_tag: keep_remote (remote matching allowed_modes [{modes_desc}], OR onsite/hybrid in local_locations [{local_desc}]), "
+        "keep_visa (visa sponsorship or relocation support explicitly offered), "
+        f"discard (region-locked outside [{local_desc}] and [{modes_desc}] without sponsorship, or clearance/citizenship mismatch), "
+        "review_unclear (otherwise).\n"
+        "- path_b_signals: extract credible upside signals from the JD such as mentorship, full-time conversion/retention, "
+        "graduate/internship/fellowship/apprenticeship track, or visa sponsorship.\n"
+        "- is_junior_or_intern: true for intern, graduate, trainee, apprentice, fellowship, or entry-level junior roles.\n"
+        "- missing_skills: up to 5 short canonical skill tags (1-4 words each, e.g. 'JAX', 'PySpark', 'RAG', 'Kubernetes') "
+        "missing from the candidate profile; never full sentences.\n"
+        "- disclosed_salary_min / disclosed_salary_max / disclosed_salary_currency (USD|EUR|GBP|CAD|NGN|AUD|INR|CHF) / "
+        "disclosed_salary_period (annual|monthly|hourly): extract ONLY if explicitly stated in the JD; otherwise null."
+    )
+    return [{"role": "system", "content": system}, {"role": "user", "content": user_content}]
+
+
+async def _score_one_fit(
+    job: dict[str, Any],
+    profile: dict[str, Any],
+    client: PrivateLLMClient,
+    model: str,
+    extra_body: dict[str, Any] | None,
+) -> FitExtraction | None:
+    try:
+        raw = await client.complete_json(
+            model=model,
+            messages=build_fit_messages(job, profile),
+            schema=FitExtraction,
+            temperature=0.0,
+            max_tokens=768,
+            extra_body=extra_body,
+        )
+        return FitExtraction.model_validate_json(raw)
+    except Exception as exc:
+        logger.warning("FitAgent failed for job %s (%s): %s", job.get("id"), job.get("title"), exc)
+        return None
+
+
+async def score_fit_batch(
+    jobs: list[dict[str, Any]],
+    profile: dict[str, Any],
+    client: PrivateLLMClient,
+    model: str,
+) -> list[FitExtraction | None]:
+    """Score role fit concurrently for trust-passing jobs via PrivateLLMClient's semaphore."""
+    if not jobs:
+        return []
+    extra_body = _extra_body_for(model)
+    return list(
+        await asyncio.gather(
+            *(_score_one_fit(job, profile, client, model, extra_body) for job in jobs)
+        )
+    )

@@ -1,0 +1,249 @@
+{
+  "profile_version": 1,
+  "name": "Alex Rivera",
+  "email": "alex.rivera@example.com",
+  "phone": "+44-000-000-0000",
+  "location": "London, UK",
+  "display_location": "Remote (UTC+0 / EU-US overlap)",
+  "links": {
+    "github": "https://github.com/example-candidate",
+    "portfolio": "https://example.com",
+    "linkedin": "https://linkedin.com/in/example-candidate"
+  },
+  "candidate_summary": "Junior/Associate Data Scientist & ML Engineer with experience in production Python pipelines, retrieval-augmented generation (RAG), and applied predictive modeling.",
+  "work_authorization": {
+    "citizenship": "United Kingdom",
+    "local_locations": [
+      "United Kingdom",
+      "UK",
+      "London",
+      "Manchester"
+    ],
+    "allowed_modes": [
+      "remote_worldwide",
+      "remote_emea",
+      "visa_sponsorship",
+      "local"
+    ],
+    "allowed_remote_regions": [
+      "worldwide",
+      "global",
+      "anywhere",
+      "emea",
+      "europe",
+      "uk"
+    ],
+    "requires_visa_sponsorship": false
+  },
+  "targeting": {
+    "seniority_level": "junior_associate",
+    "exclude_senior_titles": true,
+    "max_required_years": 4,
+    "target_role_keywords": [
+      "data",
+      "ml",
+      "machine learning",
+      "ai",
+      "artificial intelligence",
+      "deep learning",
+      "nlp",
+      "llm",
+      "computer vision",
+      "analytics",
+      "analyst",
+      "bi",
+      "business intelligence",
+      "scientist",
+      "research",
+      "quant",
+      "mlops",
+      "telemetry",
+      "iot",
+      "predictive",
+      "bioinformatics",
+      "computational",
+      "algorithm"
+    ],
+    "unrelated_dept_keywords": [
+      "sales",
+      "account executive",
+      "sdr",
+      "bdr",
+      "recruiter",
+      "recruiting",
+      "human resources",
+      "hr",
+      "people ops",
+      "marketing",
+      "brand",
+      "legal",
+      "counsel",
+      "attorney",
+      "finance",
+      "accounting",
+      "payroll",
+      "customer success",
+      "facilities",
+      "executive assistant",
+      "copywriter",
+      "social media",
+      "graphic designer",
+      "ux designer",
+      "product designer"
+    ],
+    "allow_grad_intern_regions": [
+      "uk",
+      "united kingdom",
+      "london",
+      "ireland",
+      "dublin",
+      "germany",
+      "berlin",
+      "munich",
+      "netherlands",
+      "amsterdam",
+      "france",
+      "paris",
+      "switzerland",
+      "zurich",
+      "sweden",
+      "stockholm",
+      "canada",
+      "toronto",
+      "vancouver",
+      "europe",
+      "us",
+      "united states"
+    ]
+  },
+  "positioning_tiers": [
+    {
+      "tier": 1,
+      "name": "Applied ML & Telemetry Systems",
+      "target_roles": [
+        "Junior Data Scientist",
+        "Associate ML Engineer",
+        "Telemetry Data Analyst"
+      ],
+      "anchor_query": "Junior Data Scientist or ML Engineer working on sensor telemetry, anomaly detection, time-series forecasting, and automated monitoring"
+    },
+    {
+      "tier": 2,
+      "name": "Healthcare & Scientific ML",
+      "target_roles": [
+        "Bioinformatics Data Scientist",
+        "Healthcare ML Engineer",
+        "Clinical NLP Engineer"
+      ],
+      "anchor_query": "Healthcare or scientific Data Scientist and ML Engineer working on clinical NLP, medical classification, tabular biomarkers, or computational modeling"
+    },
+    {
+      "tier": 3,
+      "name": "Core DS/MLE & RAG/LLM Engineering",
+      "target_roles": [
+        "Junior Machine Learning Engineer",
+        "Associate Data Scientist",
+        "Applied AI Engineer"
+      ],
+      "anchor_query": "Junior Machine Learning Engineer or Data Scientist building Python, PyTorch, embeddings, RAG retrieval, structured LLM evaluation, and FastAPI services"
+    },
+    {
+      "tier": 4,
+      "name": "Data & Analytics Engineering",
+      "target_roles": [
+        "Analytics Engineer",
+        "Data Analyst",
+        "BI & Automation Engineer"
+      ],
+      "anchor_query": "Analytics Engineer, Data Engineer, or BI Analyst using SQL, Python, data pipelines, dashboards, and automated monitoring"
+    },
+    {
+      "tier": 5,
+      "name": "Paid ML Internships, Fellowships & Apprenticeships",
+      "target_roles": [
+        "Machine Learning Intern",
+        "Data Science Intern",
+        "AI Research Fellow"
+      ],
+      "anchor_query": "Paid Machine Learning Intern, Data Science Graduate Trainee, or AI Research Fellowship with structured mentorship"
+    }
+  ],
+  "priority_sectors": [
+    "energy",
+    "healthcare",
+    "biotech",
+    "iot",
+    "telemetry",
+    "ai"
+  ],
+  "education": [
+    {
+      "degree": "MSc Artificial Intelligence",
+      "institution": "Example University",
+      "status": "In progress"
+    },
+    {
+      "degree": "BSc Computer Science",
+      "institution": "Example University",
+      "status": "Completed"
+    }
+  ],
+  "experience": [
+    {
+      "role": "Junior Data & Telemetry Analyst",
+      "company": "Example Analytics Ltd",
+      "period": "2024 - Present",
+      "highlights": [
+        "Built automated Python and SQL monitoring pipelines across 120 distributed sites, reducing manual alert triage overhead by 30%."
+      ]
+    }
+  ],
+  "skills": [
+    "Python",
+    "SQL",
+    "pandas",
+    "NumPy",
+    "scikit-learn",
+    "XGBoost",
+    "PyTorch",
+    "Transformers",
+    "sentence-transformers",
+    "RAG",
+    "FastAPI",
+    "Docker",
+    "Git"
+  ],
+  "projects": [
+    {
+      "name": "Two-Stage Semantic Recommender",
+      "summary": "Bi-encoder retrieval + cross-encoder reranking deployed with FastAPI and an offline hit-rate/MRR eval harness achieving 89% hit rate@10 across 239 queries."
+    }
+  ],
+  "claims": [
+    {
+      "id": "work_telemetry_01",
+      "category": "experience",
+      "text": "Monitored distributed telemetry across 120 field sites over 2 years and reduced manual alarm triage overhead by 30%."
+    },
+    {
+      "id": "work_pipeline_01",
+      "category": "experience",
+      "text": "Built automated Python and SQL anomaly reporting pipelines processing daily operational telemetry with zero missed SLA alerts."
+    },
+    {
+      "id": "proj_recommender_01",
+      "category": "project",
+      "text": "Built a two-stage semantic recommender (bi-encoder + cross-encoder reranking) deployed with FastAPI achieving 89% hit rate@10 across 239 evaluation queries."
+    },
+    {
+      "id": "proj_clinical_01",
+      "category": "project",
+      "text": "Trained a tabular classification pipeline with custom scikit-learn transformers, SHAP explainability, and 0.88 PR-AUC on benchmark validation splits."
+    },
+    {
+      "id": "edu_msc_01",
+      "category": "education",
+      "text": "Pursuing an MSc in Artificial Intelligence following a BSc in Computer Science, with production experience in Python, SQL, PyTorch, scikit-learn, and RAG."
+    }
+  ]
+}

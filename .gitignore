@@ -2,3 +2,33 @@
 Thumbs.db
 *.tmp
 *.bak
+
+# Local secrets & user-specific config
+.env
+.env.*
+!.env.example
+config/profile.json
+config/watchlist.json
+config/sources.json
+config/path_c_programs.json
+config/profile_versions/
+
+# Runtime SQLite state, exports & feedback logs
+data/
+cv_exports/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+feedback_evals.jsonl
+
+# Python & Node build/test artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+infra/discord-proxy/.wrangler/

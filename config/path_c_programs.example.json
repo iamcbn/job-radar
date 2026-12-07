@@ -1,0 +1,52 @@
+[
+  {
+    "external_id": "openai_residency",
+    "company": "OpenAI",
+    "title": "OpenAI Residency (AI Research)",
+    "url": "https://openai.com/careers/",
+    "location": "San Francisco, CA (Visa sponsorship + relocation)",
+    "is_remote": false,
+    "raw_salary_text": "$210,000/yr",
+    "description": "6-month full-time paid transition program into frontier AI research and engineering. Open to international applicants of all nationalities with visa sponsorship and relocation support. Evaluates technical velocity, Python/PyTorch engineering, and original research thinking rather than prior publications."
+  },
+  {
+    "external_id": "cohere_labs_scholars",
+    "company": "Cohere",
+    "title": "Cohere Labs Scholars Program (ML Research)",
+    "url": "https://cohere.com/research/scholars-program",
+    "location": "Remote - Worldwide",
+    "is_remote": true,
+    "raw_salary_text": null,
+    "description": "8-month paid, remote-first ML research apprenticeship welcoming applicants worldwide with zero relocation or foreign visa needed. No prior academic publications required; evaluates coding, PyTorch/LLM fundamentals, and research proposals."
+  },
+  {
+    "external_id": "mats_fellowship",
+    "company": "MATS",
+    "title": "MATS - ML Alignment Theory Scholars (AI Safety Research Fellowship)",
+    "url": "https://www.matsprogram.org/",
+    "location": "Remote - Worldwide / Berkeley (J-1 visa sponsorship)",
+    "is_remote": true,
+    "raw_salary_text": null,
+    "description": "Mentored AI alignment, interpretability, evals, and safety research fellowship pairing scholars with mentors from frontier labs. Open to international applicants with US J-1 visa sponsorship and relocation support for Berkeley cohorts, plus remote tracks with participating mentors."
+  },
+  {
+    "external_id": "deepmind_student_researcher",
+    "company": "Google DeepMind",
+    "title": "Google DeepMind Student Researcher Program (AI/ML)",
+    "url": "https://deepmind.google/about/careers/",
+    "location": "London, UK / Zurich, CH / US (Visa sponsorship available)",
+    "is_remote": false,
+    "raw_salary_text": null,
+    "description": "Corporate ML research internship for enrolled Bachelor's, Master's, or PhD students. Open to international applicants with visa sponsorship and relocation support to global research hubs (London, Zurich, US) for applied ML, retrieval, and evaluation projects."
+  },
+  {
+    "external_id": "spar_fellowship",
+    "company": "SPAR",
+    "title": "SPAR - Supervised Program for Alignment Research (Remote Fellowship)",
+    "url": "https://sparai.org/",
+    "location": "Remote - Worldwide",
+    "is_remote": true,
+    "raw_salary_text": null,
+    "description": "Remote, mentored AI alignment, model evaluation, and safety research fellowship open globally without relocation or foreign work visa requirements. Pairs early-career ML engineers and researchers with active safety mentors on concrete empirical projects."
+  }
+]

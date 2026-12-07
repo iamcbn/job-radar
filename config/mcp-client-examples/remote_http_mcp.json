@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "job-radar-remote": {
+      "serverUrl": "https://YOUR-MODAL-WORKSPACE--job-radar-mcp-endpoint.modal.run/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_MCP_API_KEY"
+      }
+    }
+  }
+}

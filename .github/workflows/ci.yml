@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e ".[dev,http,cloud]"
+      - run: job-radar-setup init --dir /tmp/ci-ws && job-radar-setup check --dir /tmp/ci-ws && job-radar-mcp --help
+      - run: pytest -v tests
+      - run: node --test infra/discord-proxy/index.test.mjs

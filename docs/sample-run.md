@@ -48,7 +48,7 @@ To verify hallucination prevention live during the demo, Attempt 1 for **Helios 
 
 ### `#alerts` Telemetry Summary
 ```text
-[job-agent] daily scoring complete
+[job-radar] daily scoring complete
 shortlisted 6 | dropped (<40) 1 | Apply 2 (Path A 1, Undisclosed 1) | Path B 1 | Path C 1 | Stretch 0 | GPU 0.03s | grounding failures 0
 ```
 

@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "job-radar": {
+      "command": "python",
+      "args": [
+        "-m",
+        "services.job_agent.mcp_server",
+        "--transport",
+        "stdio"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}",
+        "JOB_AGENT_DB_PATH": "./data/job_agent.db",
+        "JOB_AGENT_PROFILE_PATH": "./config/profile.json",
+        "JOB_AGENT_CV_DIR": "./data/cv_exports"
+      }
+    }
+  }
+}

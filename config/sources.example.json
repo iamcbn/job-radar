@@ -1,0 +1,18 @@
+{
+  "remotive": {
+    "enabled": true,
+    "categories": ["data", "ai-ml"]
+  },
+  "jobicy": {
+    "enabled": true,
+    "tags": ["data-science", "python"],
+    "count": 50
+  },
+  "arbeitnow": {
+    "enabled": true
+  },
+  "rss_feeds": [],
+  "path_c_programs": {
+    "enabled": true
+  }
+}

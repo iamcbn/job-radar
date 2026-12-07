@@ -58,7 +58,7 @@ Key engineering trade-offs made to balance privacy, hallucination safety, respon
 
 ## ADR-06: SQLite `DELETE` Journal Mode on Network-Mounted Serverless Volumes
 
-* **Context:** Serverless functions on Modal mount a shared network volume (`job-agent-vol`) across short-lived containers (`run_sourcing`, `run_prerank`, `run_daily_batch`, `handle_button_action`, `handle_slash_command`).
+* **Context:** Serverless functions on Modal mount a shared network volume (`job-radar-vol`) across short-lived containers (`run_sourcing`, `run_prerank`, `run_daily_batch`, `handle_button_action`, `handle_slash_command`).
 * **Decision:** Configure every SQLite connection with `PRAGMA journal_mode=DELETE;` and explicitly call `job_volume.reload()` before reads and `job_volume.commit()` after transaction commits, rather than using `WAL` mode.
 * **Consequences:**
   * **Pros:** Avoids `.db-wal` / `.db-shm` sidecar desynchronization across container boundaries on network-mounted filesystems.

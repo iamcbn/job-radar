@@ -1,131 +1,63 @@
-# Autonomous Job Agent — System Architecture & Eval Scorecard
+# Job Radar
 
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![MCP Server](https://img.shields.io/badge/MCP-Stdio%20%26%20Streamable%20HTTP-0EA5E9)
 ![Modal Serverless L4](https://img.shields.io/badge/GPU-Modal%20Serverless%20L4-00C853)
 ![vLLM Qwen2.5-14B-AWQ](https://img.shields.io/badge/LLM-vLLM%20%C2%B7%20Qwen2.5--14B--AWQ-6C5CE7)
 ![Cloudflare Workers](https://img.shields.io/badge/Edge-Cloudflare%20Workers%20Ed25519-F38020?logo=cloudflare&logoColor=white)
 ![Pydantic v2](https://img.shields.io/badge/Schemas-Pydantic%20v2%20Strict-E92063)
-![Automated Tests](https://img.shields.io/badge/Tests-58%20Automated%20Checks-2ECC71)
 
-A privacy-first, multi-agent career discovery, verification, and human-in-the-loop (HITL) outreach system running on scale-to-zero serverless GPUs and edge compute for **\$1.22/month** in measured GPU inference cost.
+An AI job-hunting assistant that finds real roles for you, filters out scams and fake/reposted listings, writes honest tailored CV PDFs (without ever making up numbers), and reminds you when to follow up.
 
-> **Why the source repository is private:** The live codebase contains personal career targeting rules, compensation thresholds, curated company watchlists, and candidate telemetry. This repository publishes the full **system architecture**, **engineering trade-offs (ADRs)**, **sanitized evaluation scorecard**, **interactive web workbench**, and **30-second walkthrough demo** as verifiable engineering proof. Live screen-share walkthroughs of the private codebase and test suite are available on request.
+Works **free inside Antigravity, Claude, Cursor, or Codex**, or as a **24/7 Discord autopilot** running on scale-to-zero serverless GPUs.
 
----
-
-## 30-Second Walkthrough & Interactive Web Demo
-
-![Autonomous Job Agent 30-Second Walkthrough](assets/demo.gif)
-
-* **Interactive Web Workbench:** Open [index.html](index.html) locally in any browser—or enable **GitHub Pages** (`Settings -> Pages -> Deploy from branch: main / (root)`) for a live portfolio link—to triage the synthetic Discord `#daily-digest` cards, simulate the Claim-Grounding Gate (`94%` rejection + custom bullet tester), inspect the in-memory compensation boundary, and adjust the Modal L4 GPU cost model.
-* **Full HD Walkthrough Video:** [assets/demo.mp4](assets/demo.mp4) (`1280×720`, 30s) · **Poster:** [assets/demo-poster.png](assets/demo-poster.png) · **CLI Transcript:** [docs/sample-run.md](docs/sample-run.md)
+![30-Second Walkthrough](assets/demo.gif)
 
 ---
 
-## The Engineering Problem
+## What It Does For You
 
-Naive LLM job-search automations fail on four production failure modes:
-1. **PII & Telemetry Leakage:** Sending resumes, salary baselines, and career history to third-party hosted LLM APIs leaks sensitive personal data, and naive prompt wrappers frequently echo compensation thresholds into logs or notifications.
-2. **Hallucinated Resume Claims:** Off-the-shelf models routinely invent percentages, team sizes, or years of experience when tailoring bullets to a job description.
-3. **Scam & Ghost-Job Noise:** Public boards and RSS feeds contain fraudulent listings (identity/banking phishing, upfront fees) and evergreen "talent pool" postings that waste human review time.
-4. **Serverless Cold-Start Timeouts:** Discord requires HTTP interaction acknowledgments within **3 seconds**, whereas scale-to-zero Python/GPU containers can take longer on cold start.
-
----
-
-## System Architecture
-
-```mermaid
-flowchart TB
-    subgraph S1["Stage 1 · Ingestion & Longitudinal Tracking (CPU Cron)"]
-        SRC["Global ATS APIs (Greenhouse, Lever, Ashby)<br/>Remote Boards, Regional RSS, Research Fellowships"]
-        DEDUP["Content-Hash Dedup &<br/>14-Day Repost Tracker"]
-        DB[(SQLite on Persistent Volume<br/>PRAGMA journal_mode=DELETE)]
-        SRC --> DEDUP --> DB
-    end
-
-    subgraph S2["Stage 2 · Deterministic Filter & Pre-Ranker (CPU Cron)"]
-        RULES["Deterministic Rules<br/>Work Auth · Seniority · Scam Regex"]
-        MINILM["all-MiniLM-L6-v2 Bi-Encoder<br/>Multi-Tier Anchor Cosine Similarity"]
-        QUOTA["Quota-Reserved Top-K Shortlist<br/>(Local + Fellowship + Company Cap)"]
-        DB --> RULES --> MINILM --> QUOTA --> DB
-    end
-
-    subgraph S34["Stage 3–4 · Private Scale-to-Zero Inference"]
-        VLLM["Self-Hosted vLLM Server<br/>Qwen2.5-14B-Instruct-AWQ on NVIDIA L4<br/>min_containers=0 · Bearer Auth"]
-    end
-
-    subgraph S5["Stage 5 · Multi-Agent Verification & Routing"]
-        TRUST["TrustAgent<br/>Scam / Ghost / Legit"]
-        FIT["FitAgent<br/>Fit Score · Auth · Upside · Salary"]
-        FX["In-Memory FX Comp Router<br/>5-Currency Pivot · Zero Serialization"]
-        TAILOR["TailorAgent + Claim-Grounding Gate<br/>Numeric Provenance · Retry · Fallback"]
-        QUOTA --> TRUST --> FIT --> FX --> TAILOR
-        TRUST <--> VLLM
-        FIT <--> VLLM
-        TAILOR <--> VLLM
-    end
-
-    subgraph S6["Stage 6 · Edge Proxy, HITL Discord UI & CRM"]
-        EDGE["Cloudflare Worker<br/>Ed25519 Verify & <3s ACK"]
-        MODAL_WH["Modal FastAPI Webhook<br/>10s Scaledown -> Async Worker"]
-        DISCORD["Discord Digest & Slash Commands<br/>/ask · /jobs · /stats · /profile"]
-        PDF["Pure-Python PDF 1.4 Generator<br/>Tailored ATS CV & Job List Exports"]
-        CRM["Outreach CRM (Day 5 / Day 12)<br/>& Weekly Skill-Gap Growth Sprint"]
-        TAILOR --> DISCORD
-        DISCORD <--> EDGE --> MODAL_WH
-        MODAL_WH --> PDF
-        MODAL_WH --> DB
-        DB --> CRM --> DISCORD
-    end
-```
+- **Finds real openings:** across company career pages, remote boards, fellowships, custom job feeds and flags stale/reposted "ghost" listings.
+- **Blocks scams automatically:** (upfront fees, WhatsApp/Telegram-only interviews, free-webmail recruiters).
+- **Never invents resume metrics:** every tailored CV bullet is checked against your real experience before a clean PDF is generated.
+- **Keeps your data private:** your resume stays local (or on your own private cloud) and your salary floor and other sensitive data never saved to logs or messages.
+- **Tracks outreach follow-ups:** so you get a gentle nudge on Day 5 and Day 12 if you haven't heard back.
 
 ---
 
-## Live Evaluation Scorecard (`Qwen/Qwen2.5-14B-Instruct-AWQ` on Modal L4)
+## Get Started in 1 Prompt (No Coding Required)
 
-All quality gates are measured against a **75-job golden benchmark** (58 legitimate, 10 scam, 7 ghost postings) plus **10 claim-grounding stress cases** using strict `ConfigDict(extra="forbid")` Pydantic v2 schemas:
+Open this folder in **Antigravity**, **Claude Code**, **Cursor**, **Windsurf**, or **Codex** and paste **one** prompt below. The AI reads [SETUP_AGENT.md](SETUP_AGENT.md), installs everything, connects MCP, parses your resume, configures your job filters, and shows your first matches.
 
-| Metric | Quality Gate | Measured Live GPU Result | Notes |
-| --- | :---: | :---: | --- |
-| **Structured JSON Validity** | ≥ 99.0% | **100.0%** (`160 / 160`) | Trust, Fit, and Grounding schemas |
-| **Scam Detection Recall** | ≥ 90.0% | **100.0%** (`10 / 10`) | Zero missed scam postings |
-| **Legitimate Job Preservation** | ≥ 90.0% | **100.0%** (`58 / 58`) | Zero false-positive drops on legit roles |
-| **Ghost-Job Detection Recall** | Tracked | **85.7%** (`6 / 7`) | Supplemented by 14-day `repost_count` tracking |
-| **Fit Ranking Alignment (Spearman ρ)** | ≥ 0.60 | **0.7905** (`n = 58`, `p < 1e-6`) | Ranked against human gold labels (1–5) |
-| **Claim-Grounding Fabrications** | `0` | **0 / 22 bullets** (`0.0%`) | 10 tailored drafts, deterministic numeric verifier |
-| **Mean GPU Wall Latency** | — | **3.66 s / job** | `274.16 s` total across 75 benchmark jobs |
-| **Projected Monthly GPU Cost** | — | **\$1.22 / month** | `50 jobs/day × 30 days` @ `\$0.80/hr` NVIDIA L4 |
+### Free Local Mode (Recommended)
+> **Set up Job Radar for me following `SETUP_AGENT.md` (Mode 1: Local).**
+> Here is my resume file: `<path/to/your_resume.pdf>` *(or ask me 3 quick questions about my background)*.
+> Handle the installation, MCP wiring, profile setup, and first job scan automatically, then show me my best matches.
 
-Full dry-run vs. live GPU comparison and error analysis: [docs/eval-scorecard.md](docs/eval-scorecard.md).
+### 24/7 Autopilot with Daily Discord Digests
+> **Set up Job Radar on 24/7 Cloud Autopilot following `SETUP_AGENT.md` (Mode 2).**
+> Set up my local profile first, then deploy Modal + Discord + Cloudflare for me and only pause when I need to log in or paste a token.
 
----
-
-## Security & Privacy Architecture
-
-* **Zero-Data-Retention Inference:** All LLM scoring and drafting run on a private OpenAI-compatible vLLM endpoint on Modal L4 GPUs (`min_containers=0`) behind Bearer authentication. Candidate data never leaves self-hosted infrastructure.
-* **In-Memory Compensation Boundary:** Private salary baselines exist solely inside transient Python dataclasses during routing. Automated privacy assertions verify zero baseline figures appear in SQLite evaluations, logs, or Discord JSON payloads.
-* **Deterministic Claim-Grounding Gate:** Every tailored CV bullet and outreach message must cite verified claim IDs; regex provenance checks verify every digit and percentage verbatim before rendering, triggering an automated retry or deterministic fallback on violation.
-* **Cryptographic Webhook Verification:** Every Discord interaction is verified with Ed25519 signatures at the Cloudflare Worker edge and re-verified on the Modal webhook backend.
-* **SSRF-Guarded Profile Sync:** External portfolio/GitHub links parsed from chat updates are validated against private IP/hostname allowlists before fetching.
+### Everyday Prompts
+- *"Find my best new jobs today and tell me which ones are worth applying to."* *(MCP prompt: `daily_job_hunt`)*
+- *"Generate a tailored CV PDF and outreach message for Job #12."* *(MCP prompt: `tailor_and_apply`)*
+- *"Who do I need to follow up with today?"*
 
 ---
 
-## Verification & Offline Demo Harness
+## Try the Interactive Demo (No Install)
 
-* **Automated Test Coverage:** **58 automated tests** across the private codebase (`57` Python `pytest` unit/integration tests covering sourcing, deduplication, rule filters, MiniLM pre-ranking, FX routing, grounding retries, PDF generation, and Ed25519 webhook flows + `1` Node.js `node:test` suite for the Cloudflare Worker edge proxy).
-* **Zero-PII Interview Demo Branch:** A dedicated offline `demo` branch runs Stages 1, 2, 5, and 6 end-to-end against a fictional candidate persona and 7 synthetic postings—including an intentional hallucination injection (`94%`) that proves the grounding gate catches, retries, and passes with `0` fabrications. See [docs/sample-run.md](docs/sample-run.md).
+Open [index.html](index.html) in your browser to test the job cards, try breaking the anti-hallucination CV checker, and play with the GPU cost calculator. *(Full HD video: [assets/demo.mp4](assets/demo.mp4) · Poster: [assets/demo-poster.png](assets/demo-poster.png) · CLI transcript: [docs/sample-run.md](docs/sample-run.md))*
 
 ---
 
-## Documentation Index
+## For Engineers & Technical Reviewers
 
-| Document | Contents |
-| --- | --- |
-| [index.html](index.html) | Self-contained, zero-PII interactive web demo (Discord HITL triage, Grounding simulator, Funnel & GPU cost calculator) |
-| [assets/demo.mp4](assets/demo.mp4) | 30-second HD walkthrough (`1280×720`) covering tests, CLI routing table, grounding retry, Discord ACK, and tailored PDF CV |
-| [assets/demo.gif](assets/demo.gif) | Inline animated preview embedded at the top of this README |
-| [docs/architecture.md](docs/architecture.md) | 6-stage pipeline deep dive, edge-to-GPU sequence diagram, routing state machine, SQLite schema, UTC cron schedule |
-| [docs/eval-scorecard.md](docs/eval-scorecard.md) | Dry-run vs. live GPU benchmark comparison, cost/latency formula, ghost-job & grounding error analysis |
-| [docs/design-decisions.md](docs/design-decisions.md) | 6 Architecture Decision Records (ADRs) covering vLLM vs. APIs, CPU pre-ranking, grounding gates, edge proxies, and SQLite locking |
-| [docs/sample-run.md](docs/sample-run.md) | Captured output from the zero-PII offline demo runner (routing table, grounding retry trace, Discord embed JSON, PDF output) |
-| [benchmarks/eval_summary.json](benchmarks/eval_summary.json) | Machine-readable JSON summary of dry-run and live GPU evaluation runs |
+All system architecture, benchmarks, and security details live in `docs/`:
+
+- **AI Setup Protocol:** [SETUP_AGENT.md](SETUP_AGENT.md)
+- **System Architecture & Pipeline:** [docs/architecture.md](docs/architecture.md)
+- **Live Benchmark Scorecard (100% scam recall, 0% CV fabrications):** [docs/eval-scorecard.md](docs/eval-scorecard.md) · [benchmarks/eval_summary.json](benchmarks/eval_summary.json)
+- **Architecture Decision Records (ADRs):** [docs/design-decisions.md](docs/design-decisions.md)
+- **MCP Tool & Prompt Reference (17 tools, 4 resources, 4 prompts):** [docs/mcp-setup.md](docs/mcp-setup.md)
+- **Manual Cloud Deployment Reference:** [docs/cloud-deploy.md](docs/cloud-deploy.md)

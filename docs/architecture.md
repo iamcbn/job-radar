@@ -1,6 +1,6 @@
 # System Architecture
 
-The Autonomous Job Agent separates **high-volume CPU ingestion and deterministic filtering** from **scale-to-zero private GPU inference** and **sub-3-second edge interaction handling**.
+Job Radar separates **high-volume CPU ingestion and deterministic filtering** from **scale-to-zero private GPU inference** and **sub-3-second edge interaction handling**.
 
 ---
 

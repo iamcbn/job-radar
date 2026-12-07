@@ -427,6 +427,7 @@ async def generate_cover_letter_with_grounding(
         "  3. Work readiness (referencing display_location if provided) and polite call to action.\n"
         "- STRICT ZERO-FABRICATION NUMBER RULE: NEVER write any digit, number, or percentage (0-9, %) "
         "unless that exact token appears verbatim in Verified candidate claims, display_location, or the job description/title/company.\n"
+        "- RELEVANCE FILTER: Mention only skills, experience, projects, degrees, and domain backgrounds that directly reinforce the target JD. Omit unrelated academic majors, degrees, or prior industries/domains that the JD does not ask for.\n"
         "- Cite all claim IDs used in source_claim_ids.\n"
         "- NEVER include claim IDs, the phrase 'claim_id', or phone numbers anywhere in the letter."
     )

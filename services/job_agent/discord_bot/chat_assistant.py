@@ -14,6 +14,7 @@ from services.job_agent.agents.tailor_agent import generate_cover_letter_with_gr
 from services.job_agent.cv_pdf import (
     build_cover_letter_filename,
     build_tailored_cv_filename,
+    format_first_and_surname,
     generate_cover_letter_pdf,
     generate_jobs_list_pdf,
     generate_tailored_cv_pdf,
@@ -676,41 +677,6 @@ async def execute_slash_command(
                 else None
             )
 
-            answer = ""
-            owns_llm = llm_client is None
-            try:
-                llm = llm_client or PrivateLLMClient(
-                    base_url=src_env.get("PRIVATE_LLM_URL") or src_env.get("OPENAI_BASE_URL"),
-                    api_key=src_env.get("PRIVATE_LLM_API_KEY") or src_env.get("OPENAI_API_KEY"),
-                )
-                try:
-                    answer = await llm.complete_text(
-                        model=resolved_model,
-                        messages=messages,
-                        temperature=0.2,
-                        max_tokens=900,
-                        extra_body=extra_body,
-                    )
-                finally:
-                    if owns_llm:
-                        await llm.aclose()
-            except Exception:
-                lines = [
-                    f"LLM endpoint unavailable right now; here is what SQLite has (`{stats['evaluated_jobs']}` evaluated / `{stats['total_jobs']}` total):"
-                ]
-                for r in (referenced_jobs or matched_rows)[:5]:
-                    lines.append(
-                        f"• **#{r['job_id']}** {r['title']} @ {r['company']} — `{r.get('route') or 'unscored'}` (fit `{r.get('fit_score')}`)"
-                    )
-                answer = "\n".join(lines)
-
-            append_chat_turn(db_path, channel_id or "default", "user", question)
-            append_chat_turn(db_path, channel_id or "default", "assistant", answer[:1900])
-            if on_saved is not None:
-                res = on_saved()
-                if inspect.isawaitable(res):
-                    await res
-
             attachments: list[tuple[str, bytes, str]] = []
             wants_cover_letter = attach_cover_letter or (
                 len(referenced_jobs) == 1
@@ -725,9 +691,33 @@ async def execute_slash_command(
             )
             attached_cv = bool(wants_cv and referenced_jobs and profile)
             attached_cover_letter = bool(wants_cover_letter and referenced_jobs and profile)
-            if attached_cv or attached_cover_letter:
+
+            answer = ""
+            if attached_cover_letter:
                 target = referenced_jobs[0]
                 cand_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "")
+                display_name = format_first_and_surname(cand_name) or cand_name.strip()
+                cover_letter = await generate_cover_letter_with_grounding(
+                    target,
+                    profile,
+                    llm_client=llm_client,
+                    model=model_id,
+                    env=src_env,
+                )
+                cl_bytes = generate_cover_letter_pdf(
+                    target,
+                    profile,
+                    cover_letter,
+                    env=src_env,
+                    now=ref_now,
+                )
+                cl_fname = build_cover_letter_filename(
+                    str(target.get("company") or ""),
+                    str(target.get("title") or ""),
+                    int(target["job_id"]),
+                    candidate_name=cand_name,
+                )
+                attachments.append((cl_fname, cl_bytes, "application/pdf"))
                 if attached_cv:
                     pdf_bytes = generate_tailored_cv_pdf(target, profile, env=src_env)
                     fname = build_tailored_cv_filename(
@@ -737,30 +727,59 @@ async def execute_slash_command(
                         candidate_name=cand_name,
                     )
                     attachments.append((fname, pdf_bytes, "application/pdf"))
-                if attached_cover_letter:
-                    cover_letter = await generate_cover_letter_with_grounding(
-                        target,
-                        profile,
-                        llm_client=llm_client,
-                        model=model_id,
-                        env=src_env,
+                greeting = str(cover_letter.get("greeting") or "Dear Hiring Team,").strip()
+                paragraphs = [str(p).strip() for p in (cover_letter.get("paragraphs") or []) if str(p).strip()]
+                closing = str(cover_letter.get("closing") or "Sincerely,").strip()
+                signoff = f"{closing}\n{display_name}" if display_name else closing
+                answer = "\n\n".join([greeting, *paragraphs, signoff])
+            else:
+                owns_llm = llm_client is None
+                try:
+                    llm = llm_client or PrivateLLMClient(
+                        base_url=src_env.get("PRIVATE_LLM_URL") or src_env.get("OPENAI_BASE_URL"),
+                        api_key=src_env.get("PRIVATE_LLM_API_KEY") or src_env.get("OPENAI_API_KEY"),
                     )
-                    cl_bytes = generate_cover_letter_pdf(
-                        target,
-                        profile,
-                        cover_letter,
-                        env=src_env,
-                        now=ref_now,
-                    )
-                    cl_fname = build_cover_letter_filename(
+                    try:
+                        answer = await llm.complete_text(
+                            model=resolved_model,
+                            messages=messages,
+                            temperature=0.2,
+                            max_tokens=900,
+                            extra_body=extra_body,
+                        )
+                    finally:
+                        if owns_llm:
+                            await llm.aclose()
+                except Exception:
+                    lines = [
+                        f"LLM endpoint unavailable right now; here is what SQLite has (`{stats['evaluated_jobs']}` evaluated / `{stats['total_jobs']}` total):"
+                    ]
+                    for r in (referenced_jobs or matched_rows)[:5]:
+                        lines.append(
+                            f"• **#{r['job_id']}** {r['title']} @ {r['company']} — `{r.get('route') or 'unscored'}` (fit `{r.get('fit_score')}`)"
+                        )
+                    answer = "\n".join(lines)
+
+                if attached_cv:
+                    target = referenced_jobs[0]
+                    cand_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "")
+                    pdf_bytes = generate_tailored_cv_pdf(target, profile, env=src_env)
+                    fname = build_tailored_cv_filename(
                         str(target.get("company") or ""),
                         str(target.get("title") or ""),
                         int(target["job_id"]),
                         candidate_name=cand_name,
                     )
-                    attachments.append((cl_fname, cl_bytes, "application/pdf"))
-            elif wants_list_pdf:
-                attachments.append(_build_jobs_pdf_attachment(list_rows, intent_route, ref_now))
+                    attachments.append((fname, pdf_bytes, "application/pdf"))
+                elif wants_list_pdf:
+                    attachments.append(_build_jobs_pdf_attachment(list_rows, intent_route, ref_now))
+
+            append_chat_turn(db_path, channel_id or "default", "user", question)
+            append_chat_turn(db_path, channel_id or "default", "assistant", answer[:1900])
+            if on_saved is not None:
+                res = on_saved()
+                if inspect.isawaitable(res):
+                    await res
 
             reply_text = f"> **Q:** {_truncate(' '.join(question.split()), 220)}\n\n{answer}" if question else answer
             await patch_interaction_reply(

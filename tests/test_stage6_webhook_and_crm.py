@@ -692,6 +692,7 @@ def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Pat
     # 2. Grounded cover letter retry + PDF rendering + approve & /ask multi-attachment
     attempts = 0
     dc_calls: list[tuple[str, str, bytes]] = []
+    cl_system_prompts: list[str] = []
 
     def dc_handler(req: httpx.Request) -> httpx.Response:
         dc_calls.append((req.method, str(req.url), req.content))
@@ -701,6 +702,7 @@ def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Pat
         nonlocal attempts
         body = json.loads(req.content.decode("utf-8"))
         if "response_format" in body:
+            cl_system_prompts.append(body["messages"][0]["content"])
             attempts += 1
             if attempts == 1:
                 bad = CoverLetterDraft(
@@ -794,3 +796,6 @@ def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Pat
     assert r_ask["attached_cv"] is False
     cl_patch = [body for m, u, body in dc_calls if m == "PATCH" and "tok-ask" in u][0]
     assert b"Jane_Doe_Cover_Letter_Telemetry_Data_Scientist_Melotech.pdf" in cl_patch
+    assert b"I monitored IoT telemetry across 120 field sites over 2 years." in cl_patch
+    assert b"Prepared cover letter for" not in cl_patch
+    assert any("RELEVANCE FILTER" in p for p in cl_system_prompts)

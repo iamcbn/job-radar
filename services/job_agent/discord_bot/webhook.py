@@ -155,6 +155,7 @@ async def execute_button_action(
     profile_path: str | Path = "./config/profile.json",
     env: Mapping[str, str] | None = None,
     discord_client: httpx.AsyncClient | None = None,
+    llm_client: Any = None,
     on_saved: Callable[[], Any] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -169,8 +170,14 @@ async def execute_button_action(
     from services.job_agent.agents.tailor_agent import (
         fallback_grounded_bullets,
         fallback_outreach_message,
+        generate_cover_letter_with_grounding,
     )
-    from services.job_agent.cv_pdf import build_tailored_cv_filename, generate_tailored_cv_pdf
+    from services.job_agent.cv_pdf import (
+        build_cover_letter_filename,
+        build_tailored_cv_filename,
+        generate_cover_letter_pdf,
+        generate_tailored_cv_pdf,
+    )
     from services.job_agent.db import (
         flag_evaluation_human,
         get_job_full,
@@ -208,7 +215,7 @@ async def execute_button_action(
             upsert_outreach_draft(db_path, job_id, str(rec["company"]), str(rec["title"]), now=now)
             await _commit_callback()
 
-            attachment: tuple[str, bytes, str] | None = None
+            attachments: list[tuple[str, bytes, str]] = []
             prof_file = Path(profile_path)
             if prof_file.is_file():
                 profile = json.loads(prof_file.read_text(encoding="utf-8"))
@@ -222,11 +229,36 @@ async def execute_button_action(
                         rec, profile, draft.get("bullets")
                     )
                 rec["draft"] = draft
+                cand_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "")
                 pdf_bytes = generate_tailored_cv_pdf(rec, profile, env=src_env)
                 filename = build_tailored_cv_filename(
-                    str(rec.get("company") or ""), str(rec.get("title") or ""), job_id
+                    str(rec.get("company") or ""),
+                    str(rec.get("title") or ""),
+                    job_id,
+                    candidate_name=cand_name,
                 )
-                attachment = (filename, pdf_bytes, "application/pdf")
+                attachments.append((filename, pdf_bytes, "application/pdf"))
+
+                cover_letter = await generate_cover_letter_with_grounding(
+                    rec,
+                    profile,
+                    llm_client=llm_client,
+                    env=src_env,
+                )
+                cl_bytes = generate_cover_letter_pdf(
+                    rec,
+                    profile,
+                    cover_letter,
+                    env=src_env,
+                    now=now,
+                )
+                cl_filename = build_cover_letter_filename(
+                    str(rec.get("company") or ""),
+                    str(rec.get("title") or ""),
+                    job_id,
+                    candidate_name=cand_name,
+                )
+                attachments.append((cl_filename, cl_bytes, "application/pdf"))
 
             if bot_token and outreach_channel_id:
                 await send_discord_embeds(
@@ -234,13 +266,13 @@ async def execute_button_action(
                     channel_id=outreach_channel_id,
                     embeds=[build_outreach_embed(rec)],
                     components_list=[build_outreach_components(job_id)],
-                    attachment=attachment,
+                    attachments=attachments or None,
                     delay_seconds=0.0,
                     client=http,
                 )
             status_msg = (
-                f"✅ Approved (Job #{job_id}) — outreach pack + tailored CV PDF posted to #outreach."
-                if attachment is not None
+                f"✅ Approved (Job #{job_id}) — outreach pack + tailored CV & cover letter PDFs posted to #outreach."
+                if attachments
                 else f"✅ Approved (Job #{job_id}) — full outreach pack posted to #outreach."
             )
             await _patch_interaction_original(http, app_id, interaction_token, status_msg)

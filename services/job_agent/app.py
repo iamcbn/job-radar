@@ -86,6 +86,7 @@ def collect_and_store(
     from services.job_agent.sources.ashby import fetch_ashby
     from services.job_agent.sources.greenhouse import fetch_greenhouse
     from services.job_agent.sources.lever import fetch_lever
+    from services.job_agent.sources.workable import fetch_workable
     from services.job_agent.sources.remote_boards import (
         fetch_arbeitnow,
         fetch_jobicy,
@@ -98,6 +99,7 @@ def collect_and_store(
         "greenhouse": fetch_greenhouse,
         "lever": fetch_lever,
         "ashby": fetch_ashby,
+        "workable": fetch_workable,
     }
 
     init_db(db_path)
@@ -342,8 +344,12 @@ def run_daily_batch() -> dict:
 @app.function(
     image=image,
     volumes={"/data": job_volume},
-    secrets=[modal.Secret.from_name("discord-secrets")],
-    timeout=120,
+    secrets=[
+        modal.Secret.from_name("discord-secrets"),
+        modal.Secret.from_name("private-llm-secret"),
+        modal.Secret.from_name("private-llm-url"),
+    ],
+    timeout=300,
 )
 def handle_button_action(action: str, job_id: int, interaction_token: str) -> dict:
     """Async Modal worker for Discord button clicks: reloads volume, updates DB/JSONL, posts #outreach."""

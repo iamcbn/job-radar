@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
 from services.job_agent.agents.comp_router import ROUTE_PATH_B, ROUTE_PATH_C
 from services.job_agent.agents.tailor_agent import (
     _clean_claim_id_leaks,
+    fallback_cover_letter,
     fallback_grounded_bullets,
 )
 
@@ -104,14 +106,80 @@ def _wrap_text(text: str, max_width: float, font_size: float, bold: bool = False
     return lines
 
 
-def build_tailored_cv_filename(company: str, title: str, job_id: int | None = None) -> str:
-    """Build a clean ASCII PDF filename such as CV_PostHog_AI_Research_Engineer.pdf."""
-    co_part = re.sub(r"[^A-Za-z0-9]+", "_", _normalize_ascii(company)).strip("_") or "Company"
+def format_first_and_surname(raw_name: str) -> str:
+    """Format a candidate name as 'First Surname', handling 'SURNAME, FIRST MIDDLE' and middle names."""
+    clean = " ".join(_normalize_ascii(raw_name).split()).strip()
+    if not clean:
+        return ""
+
+    def _norm_tok(tok: str) -> str:
+        return tok.title() if (tok.isupper() or tok.islower()) else tok
+
+    if "," in clean:
+        surname_part, given_part = [p.strip() for p in clean.split(",", 1)]
+        s_words = [w for w in re.split(r"\s+", surname_part) if w]
+        g_words = [w for w in re.split(r"\s+", given_part) if w]
+        if g_words and s_words:
+            return f"{_norm_tok(g_words[0])} {_norm_tok(s_words[0])}"
+
+    words = [w for w in re.split(r"\s+", clean) if w]
+    if len(words) >= 2:
+        return f"{_norm_tok(words[0])} {_norm_tok(words[-1])}"
+    return _norm_tok(words[0])
+
+
+def build_tailored_cv_filename(
+    company: str,
+    title: str,
+    job_id: int | None = None,
+    candidate_name: str = "",
+) -> str:
+    """Build a clean ASCII PDF filename with candidate name, role, and company."""
+    display_name = format_first_and_surname(candidate_name)
+    name_part = re.sub(r"[^A-Za-z0-9]+", "_", display_name).strip("_")
     role_part = re.sub(r"[^A-Za-z0-9]+", "_", _normalize_ascii(title)).strip("_") or "Role"
+    co_part = re.sub(r"[^A-Za-z0-9]+", "_", _normalize_ascii(company)).strip("_") or "Company"
+    if name_part and display_name.lower() != "candidate cv":
+        stem = f"{name_part[:28]}_{role_part[:40]}_{co_part[:24]}".strip("_")
+        return f"{stem[:96]}.pdf"
     stem = f"CV_{co_part[:24]}_{role_part[:42]}".strip("_")
     if not stem or stem == "CV":
         stem = f"CV_Job_{job_id or 'Draft'}"
     return f"{stem[:76]}.pdf"
+
+
+def build_cover_letter_filename(
+    company: str,
+    title: str,
+    job_id: int | None = None,
+    candidate_name: str = "",
+) -> str:
+    """Build a clean ASCII PDF filename for a tailored cover letter."""
+    display_name = format_first_and_surname(candidate_name)
+    name_part = re.sub(r"[^A-Za-z0-9]+", "_", display_name).strip("_")
+    role_part = re.sub(r"[^A-Za-z0-9]+", "_", _normalize_ascii(title)).strip("_") or "Role"
+    co_part = re.sub(r"[^A-Za-z0-9]+", "_", _normalize_ascii(company)).strip("_") or "Company"
+    if name_part and display_name.lower() != "candidate cv":
+        stem = f"{name_part[:24]}_Cover_Letter_{role_part[:32]}_{co_part[:22]}".strip("_")
+        return f"{stem[:96]}.pdf"
+    stem = f"Cover_Letter_{co_part[:24]}_{role_part[:36]}".strip("_")
+    if not stem or stem == "Cover_Letter":
+        stem = f"Cover_Letter_Job_{job_id or 'Draft'}"
+    return f"{stem[:76]}.pdf"
+
+
+def _skill_match_count(skills: list[str], job_text: str) -> int:
+    haystack = (job_text or "").lower()
+    tokens = set(re.findall(r"[a-z0-9+#.-]+", haystack))
+    hits = 0
+    for raw in skills:
+        skill = str(raw).strip()
+        if not skill:
+            continue
+        parts = [p.strip().lower() for p in re.split(r"[/,()]+", skill) if p.strip()]
+        if any((part in haystack if len(part) >= 3 else part in tokens) for part in parts):
+            hits += 1
+    return hits
 
 
 def rank_skills_for_job(skills: list[str], job_text: str) -> list[str]:
@@ -173,9 +241,10 @@ class _PdfCanvas:
         x: float,
         font_size: float,
         bold: bool = False,
+        italic: bool = False,
         gray: float = 0.08,
     ) -> None:
-        font_ref = "/F2" if bold else "/F1"
+        font_ref = "/F2" if bold else ("/F3" if italic else "/F1")
         escaped = _pdf_escape(text)
         self._ops().append(
             f"BT {font_ref} {font_size:.1f} Tf {gray:.2f} g 1 0 0 1 {x:.2f} {self.y:.2f} Tm ({escaped}) Tj ET"
@@ -190,12 +259,91 @@ class _PdfCanvas:
         font_size: float = 9.5,
         leading: float = 13.0,
         bold: bool = False,
+        italic: bool = False,
         gray: float = 0.12,
     ) -> None:
         for line in _wrap_text(text, max_width, font_size, bold=bold):
             self.ensure_space(leading)
-            self.draw_text(line, x, font_size, bold=bold, gray=gray)
+            self.draw_text(line, x, font_size, bold=bold, italic=italic, gray=gray)
             self.y -= leading
+
+    def draw_left_right(
+        self,
+        left_text: str,
+        right_text: str = "",
+        *,
+        font_size: float = 9.8,
+        leading: float = 13.5,
+        bold: bool = True,
+        right_bold: bool = False,
+        gray: float = 0.08,
+    ) -> None:
+        right_norm = " ".join(_normalize_ascii(right_text).split())
+        if not right_norm:
+            self.draw_wrapped(left_text, font_size=font_size, leading=leading, bold=bold, gray=gray)
+            return
+        right_w = _text_width(right_norm, font_size, bold=right_bold)
+        left_max_w = max(120.0, _CONTENT_WIDTH - right_w - 14.0)
+        left_lines = _wrap_text(left_text, left_max_w, font_size, bold=bold) or [""]
+        for idx, line in enumerate(left_lines):
+            self.ensure_space(leading)
+            if line:
+                self.draw_text(line, _MARGIN_X, font_size, bold=bold, gray=gray)
+            if idx == 0:
+                right_x = max(_MARGIN_X + 10.0, _PAGE_WIDTH - _MARGIN_X - right_w)
+                self.draw_text(right_norm, right_x, font_size, bold=right_bold, gray=0.28)
+            self.y -= leading
+
+    def draw_labeled_line(
+        self,
+        label: str,
+        body: str,
+        *,
+        font_size: float = 9.2,
+        leading: float = 12.6,
+        gray: float = 0.12,
+    ) -> None:
+        clean_label = " ".join(_normalize_ascii(label).split())
+        clean_body = " ".join(_normalize_ascii(body).split())
+        if not clean_body:
+            return
+        if not clean_label:
+            self.draw_wrapped(clean_body, font_size=font_size, leading=leading, gray=gray)
+            return
+
+        label_w = _text_width(clean_label, font_size, bold=True)
+        first_max_w = _CONTENT_WIDTH - label_w - 4.0
+        if first_max_w < 90.0:
+            self.draw_wrapped(clean_label, font_size=font_size, leading=leading, bold=True, gray=0.08)
+            self.draw_wrapped(clean_body, font_size=font_size, leading=leading, gray=gray)
+            return
+
+        words = clean_body.split(" ")
+        first_line_words: list[str] = []
+        idx = 0
+        while idx < len(words):
+            cand = " ".join([*first_line_words, words[idx]])
+            if _text_width(cand, font_size, bold=False) <= first_max_w:
+                first_line_words.append(words[idx])
+                idx += 1
+            else:
+                break
+
+        self.ensure_space(leading)
+        self.draw_text(clean_label, _MARGIN_X, font_size, bold=True, gray=0.08)
+        if first_line_words:
+            self.draw_text(
+                " ".join(first_line_words),
+                _MARGIN_X + label_w + 4.0,
+                font_size,
+                bold=False,
+                gray=gray,
+            )
+        self.y -= leading
+
+        remaining = " ".join(words[idx:]).strip()
+        if remaining:
+            self.draw_wrapped(remaining, font_size=font_size, leading=leading, gray=gray)
 
     def draw_bullet(
         self,
@@ -223,23 +371,31 @@ class _PdfCanvas:
         )
         self.y -= 15.0
 
-    def to_bytes(self) -> bytes:
+    def to_bytes(self, *, title: str = "", author: str = "") -> bytes:
         page_count = len(self.pages)
-        # Objects: 1=Catalog, 2=Pages, 3=Helvetica, 4=Helvetica-Bold, then (Page, Content) pairs
-        objects: list[bytes] = [b""] * (4 + page_count * 2)
-        kid_refs = " ".join(f"{5 + i * 2} 0 R" for i in range(page_count))
+        # Objects: 1=Catalog, 2=Pages, 3=Helvetica, 4=Helvetica-Bold, 5=Helvetica-Oblique, 6=Info, then (Page, Content) pairs
+        objects: list[bytes] = [b""] * (6 + page_count * 2)
+        kid_refs = " ".join(f"{7 + i * 2} 0 R" for i in range(page_count))
         objects[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
         objects[1] = f"<< /Type /Pages /Kids [{kid_refs}] /Count {page_count} >>".encode("ascii")
         objects[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
         objects[3] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+        objects[4] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>"
+
+        info_parts: list[str] = ["/Creator (job-radar)"]
+        if title:
+            info_parts.append(f"/Title ({_pdf_escape(title)})")
+        if author:
+            info_parts.append(f"/Author ({_pdf_escape(author)})")
+        objects[5] = f"<< {' '.join(info_parts)} >>".encode("latin-1", errors="replace")
 
         for i, ops in enumerate(self.pages):
-            page_obj_idx = 4 + i * 2
+            page_obj_idx = 6 + i * 2
             content_obj_idx = page_obj_idx + 1
             stream_bytes = "\n".join(ops).encode("latin-1", errors="replace")
             objects[page_obj_idx] = (
                 f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {int(_PAGE_WIDTH)} {int(_PAGE_HEIGHT)}] "
-                f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> "
+                f"/Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> "
                 f"/Contents {content_obj_idx + 1} 0 R >>"
             ).encode("ascii")
             objects[content_obj_idx] = (
@@ -263,11 +419,55 @@ class _PdfCanvas:
             out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
         out.extend(
             (
-                f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\n"
+                f"trailer\n<< /Size {len(offsets)} /Root 1 0 R /Info 6 0 R >>\n"
                 f"startxref\n{xref_pos}\n%%EOF\n"
             ).encode("ascii")
         )
         return bytes(out)
+
+
+def _format_display_link(url: str) -> str:
+    clean = re.sub(r"^https?://(?:www\.)?", "", (url or "").strip(), flags=re.IGNORECASE)
+    return clean.rstrip("/")
+
+
+def _token_overlap_ratio(a: str, b: str) -> float:
+    ta = {t for t in re.findall(r"[a-z0-9+#.-]+", (a or "").lower()) if len(t) >= 3}
+    tb = {t for t in re.findall(r"[a-z0-9+#.-]+", (b or "").lower()) if len(t) >= 3}
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / min(len(ta), len(tb))
+
+
+def _tailor_highlights_inplace(
+    highlights: list[str],
+    draft_bullets: list[str],
+    job_text: str,
+) -> list[str]:
+    """Prioritize role/project highlights by JD relevance and promote matching draft bullets in place."""
+    ranked = [
+        _clean_claim_id_leaks(str(h))
+        for h in _rank_items_by_overlap(list(highlights), lambda x: str(x), job_text)
+        if _clean_claim_id_leaks(str(h))
+    ]
+    if not ranked or not draft_bullets:
+        return ranked
+
+    promoted: list[str] = []
+    remaining = list(ranked)
+    for db in draft_bullets:
+        best_idx = -1
+        best_score = 0.0
+        for idx, h in enumerate(remaining):
+            score = _token_overlap_ratio(db, h)
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+        if best_idx >= 0 and best_score >= 0.45:
+            remaining.pop(best_idx)
+            if db not in promoted:
+                promoted.append(db)
+    return promoted + remaining
 
 
 def generate_tailored_cv_pdf(
@@ -283,11 +483,14 @@ def generate_tailored_cv_pdf(
 
     canvas = _PdfCanvas()
 
-    name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "Candidate CV").strip()
-    canvas.draw_wrapped(name, font_size=16.0, leading=19.0, bold=True, gray=0.05)
+    raw_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "").strip()
+    display_name = format_first_and_surname(raw_name) or "Candidate CV"
+    pdf_title = " - ".join(p for p in (display_name, title, company) if p)
+
+    canvas.draw_wrapped(display_name, font_size=15.5, leading=18.5, bold=True, gray=0.05)
     if title or company:
-        target_line = f"Target Role: {title}" + (f" - {company}" if company else "")
-        canvas.draw_wrapped(target_line, font_size=10.0, leading=13.5, bold=True, gray=0.25)
+        target_line = " - ".join(p for p in (title, company) if p)
+        canvas.draw_wrapped(target_line, font_size=10.0, leading=13.5, bold=True, gray=0.22)
 
     links = profile.get("links") or {}
     display_loc = str(
@@ -300,76 +503,118 @@ def generate_tailored_cv_pdf(
     contact_parts = [
         display_loc,
         str(profile.get("email") or src_env.get("CANDIDATE_EMAIL") or "").strip(),
-        str(profile.get("phone") or src_env.get("CANDIDATE_PHONE") or "").strip(),
-        str(links.get("github") or "").strip(),
-        str(links.get("portfolio") or "").strip(),
-        str(links.get("linkedin") or "").strip(),
+        _format_display_link(str(links.get("linkedin") or "")),
+        _format_display_link(str(links.get("github") or "")),
+        _format_display_link(str(links.get("portfolio") or "")),
     ]
     contact_line = " | ".join(p for p in contact_parts if p)
     if contact_line:
-        canvas.draw_wrapped(contact_line, font_size=8.8, leading=12.0, bold=False, gray=0.30)
+        canvas.draw_wrapped(contact_line, font_size=8.6, leading=11.8, bold=False, gray=0.30)
 
     summary = str(profile.get("candidate_summary") or "").strip()
     if summary:
-        canvas.section_header("Summary")
+        canvas.section_header("Professional Summary")
         canvas.draw_wrapped(summary, font_size=9.5, leading=13.0)
 
     draft = job_record.get("draft") or {}
     raw_bullets = draft.get("bullets") or []
-    bullet_texts = [
+    draft_bullets = [
         _clean_claim_id_leaks(str(b.get("text", b) if isinstance(b, dict) else b))
         for b in raw_bullets
     ]
-    bullet_texts = [b for b in bullet_texts if b]
-    if not bullet_texts:
-        bullet_texts = [b.text for b in fallback_grounded_bullets(job_record, profile, limit=4)]
-    if bullet_texts:
-        canvas.section_header("Role-Tailored Highlights")
-        for bullet in bullet_texts[:5]:
-            canvas.draw_bullet(bullet)
+    draft_bullets = [b for b in draft_bullets if b]
 
-    ranked_skills = rank_skills_for_job([str(s) for s in (profile.get("skills") or [])], job_text)
-    if ranked_skills:
-        canvas.section_header("Technical Skills")
-        canvas.draw_wrapped(", ".join(ranked_skills), font_size=9.3, leading=12.8)
+    experience = profile.get("experience") or []
+    projects_raw = profile.get("projects") or []
+    if not experience and not projects_raw:
+        if not draft_bullets:
+            draft_bullets = [b.text for b in fallback_grounded_bullets(job_record, profile, limit=4)]
+        if draft_bullets:
+            canvas.section_header("Role-Tailored Highlights")
+            for bullet in draft_bullets[:5]:
+                canvas.draw_bullet(bullet)
+
+    skill_groups = profile.get("skill_groups") or {}
+    if isinstance(skill_groups, dict) and skill_groups:
+        canvas.section_header("Skills")
+        scored_groups: list[tuple[int, int, str, list[str]]] = []
+        for idx, (group_name, group_items) in enumerate(skill_groups.items()):
+            items = [str(s).strip() for s in (group_items or []) if str(s).strip()]
+            if not items:
+                continue
+            ranked_group = rank_skills_for_job(items, job_text)
+            hits = _skill_match_count(items, job_text)
+            scored_groups.append((-hits, idx, str(group_name).strip(), ranked_group))
+        scored_groups.sort(key=lambda x: (x[0], x[1]))
+        for _, _, group_name, ranked_group in scored_groups:
+            canvas.draw_labeled_line(f"{group_name}:", ", ".join(ranked_group))
+    else:
+        ranked_skills = rank_skills_for_job([str(s) for s in (profile.get("skills") or [])], job_text)
+        if ranked_skills:
+            canvas.section_header("Technical Skills")
+            canvas.draw_wrapped(", ".join(ranked_skills), font_size=9.3, leading=12.8)
 
     def _draw_experience_and_projects() -> None:
-        experience = profile.get("experience") or []
         if experience:
-            canvas.section_header("Experience")
+            canvas.section_header("Work Experience")
             for exp in experience:
                 role = str(exp.get("role") or "").strip()
                 exp_co = str(exp.get("company") or "").strip()
                 period = str(exp.get("period") or "").strip()
-                header = " - ".join(p for p in (role, exp_co) if p)
-                if period:
-                    header = f"{header} ({period})" if header else period
-                if header:
-                    canvas.draw_wrapped(header, font_size=9.8, leading=13.5, bold=True, gray=0.08)
-                highlights = _rank_items_by_overlap(
+                scope = _clean_claim_id_leaks(str(exp.get("scope") or "").strip())
+                header = " | ".join(p for p in (exp_co, role) if p)
+                if header or period:
+                    canvas.draw_left_right(header or period, period if header else "")
+                if scope:
+                    canvas.draw_wrapped(scope, font_size=9.1, leading=12.2, italic=True, gray=0.24)
+                highlights = _tailor_highlights_inplace(
                     list(exp.get("highlights") or []),
-                    lambda h: str(h),
+                    draft_bullets,
                     job_text,
                 )
-                for h in highlights:
-                    h_text = _clean_claim_id_leaks(str(h))
-                    if h_text:
-                        canvas.draw_bullet(h_text)
-                canvas.y -= 3.0
+                for h_text in highlights:
+                    canvas.draw_bullet(h_text)
+                canvas.y -= 3.5
 
         projects = _rank_items_by_overlap(
-            list(profile.get("projects") or []),
-            lambda p: f"{p.get('name', '')} {p.get('summary', '')}",
+            list(projects_raw),
+            lambda p: f"{p.get('name', '')} {p.get('stack', '')} {p.get('summary', '')} {' '.join(p.get('highlights') or [])}",
             job_text,
         )
         if projects:
-            canvas.section_header("Selected Projects")
+            canvas.section_header("Projects")
             for proj in projects:
                 p_name = str(proj.get("name") or "").strip()
+                p_stack = str(proj.get("stack") or "").strip()
+                p_highlights = list(proj.get("highlights") or [])
                 p_sum = _clean_claim_id_leaks(str(proj.get("summary") or "").strip())
-                line = f"{p_name}: {p_sum}" if (p_name and p_sum) else (p_name or p_sum)
-                if line:
-                    canvas.draw_bullet(line)
+                if not p_highlights and p_sum:
+                    p_highlights = [p_sum]
+                tailored_p_highlights = _tailor_highlights_inplace(p_highlights, draft_bullets, job_text)
+                if p_name:
+                    canvas.draw_wrapped(p_name, font_size=9.8, leading=13.2, bold=True, gray=0.08)
+                if p_stack:
+                    canvas.draw_labeled_line("Stack:", p_stack, font_size=9.0, leading=12.2, gray=0.22)
+                for ph in tailored_p_highlights:
+                    canvas.draw_bullet(ph)
+                canvas.y -= 2.5
+
+    def _draw_leadership() -> None:
+        leadership = profile.get("leadership") or []
+        if leadership:
+            canvas.section_header("Community & Leadership")
+            for item in leadership:
+                l_role = str(item.get("role") or "").strip()
+                l_org = str(item.get("organization") or "").strip()
+                l_period = str(item.get("period") or "").strip()
+                header = " - ".join(p for p in (l_role, l_org) if p)
+                if header or l_period:
+                    canvas.draw_left_right(header or l_period, l_period if header else "")
+                for h in item.get("highlights") or []:
+                    h_text = _clean_claim_id_leaks(str(h))
+                    if h_text:
+                        canvas.draw_bullet(h_text)
+                canvas.y -= 2.5
 
     def _draw_education() -> None:
         education = profile.get("education") or []
@@ -379,11 +624,25 @@ def generate_tailored_cv_pdf(
                 deg = str(edu.get("degree") or "").strip()
                 inst = str(edu.get("institution") or "").strip()
                 status = str(edu.get("status") or "").strip()
-                main = " - ".join(p for p in (deg, inst) if p)
-                if status:
-                    main = f"{main} ({status})" if main else status
+                details = str(edu.get("details") or "").strip()
+                main = " | ".join(p for p in (inst, deg) if p)
                 if main:
-                    canvas.draw_bullet(main)
+                    canvas.draw_wrapped(main, font_size=9.6, leading=13.0, bold=True, gray=0.08)
+                sub_parts = [p for p in (details, status) if p]
+                if len(sub_parts) == 2 and sub_parts[0].lower() == sub_parts[1].lower():
+                    sub_parts = [sub_parts[0]]
+                if sub_parts:
+                    canvas.draw_wrapped(" | ".join(sub_parts), font_size=9.1, leading=12.2, gray=0.22)
+                canvas.y -= 2.0
+
+    def _draw_certifications() -> None:
+        certs = profile.get("certifications") or []
+        if certs:
+            canvas.section_header("Achievements and Certifications")
+            for cert in certs:
+                c_text = _clean_claim_id_leaks(str(cert))
+                if c_text:
+                    canvas.draw_bullet(c_text)
 
     education_first = job_record.get("route") in (ROUTE_PATH_B, ROUTE_PATH_C) or bool(
         _GRAD_OR_FELLOW_RE.search(title)
@@ -391,11 +650,101 @@ def generate_tailored_cv_pdf(
     if education_first:
         _draw_education()
         _draw_experience_and_projects()
+        _draw_leadership()
+        _draw_certifications()
     else:
         _draw_experience_and_projects()
+        _draw_leadership()
         _draw_education()
+        _draw_certifications()
 
-    return canvas.to_bytes()
+    return canvas.to_bytes(title=pdf_title, author=display_name)
+
+
+def generate_cover_letter_pdf(
+    job_record: dict[str, Any],
+    profile: dict[str, Any],
+    cover_letter: dict[str, Any] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    now: datetime | None = None,
+) -> bytes:
+    """Render an ATS-clean tailored Cover Letter PDF grounded in verified profile data and JD."""
+    src_env = env if env is not None else os.environ
+    title = str(job_record.get("title") or "").strip()
+    company = str(job_record.get("company") or "").strip()
+
+    raw_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "").strip()
+    display_name = format_first_and_surname(raw_name) or "Candidate"
+    pdf_title = " - ".join(p for p in (display_name, "Cover Letter", title, company) if p)
+
+    canvas = _PdfCanvas()
+    canvas.draw_wrapped(display_name, font_size=15.5, leading=18.5, bold=True, gray=0.05)
+    subtitle_parts = ["Cover Letter", title, company]
+    subtitle = " - ".join(p for p in subtitle_parts if p)
+    if subtitle:
+        canvas.draw_wrapped(subtitle, font_size=10.0, leading=13.5, bold=True, gray=0.22)
+
+    links = profile.get("links") or {}
+    display_loc = str(
+        profile.get("display_location")
+        or src_env.get("CANDIDATE_DISPLAY_LOCATION")
+        or profile.get("location")
+        or src_env.get("CANDIDATE_LOCATION")
+        or ""
+    ).strip()
+    contact_parts = [
+        display_loc,
+        str(profile.get("email") or src_env.get("CANDIDATE_EMAIL") or "").strip(),
+        _format_display_link(str(links.get("linkedin") or "")),
+        _format_display_link(str(links.get("github") or "")),
+        _format_display_link(str(links.get("portfolio") or "")),
+    ]
+    contact_line = " | ".join(p for p in contact_parts if p)
+    if contact_line:
+        canvas.draw_wrapped(contact_line, font_size=8.6, leading=11.8, bold=False, gray=0.30)
+
+    canvas.y -= 4.0
+    canvas.ensure_space(16.0)
+    line_y = canvas.y
+    canvas._ops().append(
+        f"0.72 G 0.6 w {_MARGIN_X:.2f} {line_y:.2f} m {_PAGE_WIDTH - _MARGIN_X:.2f} {line_y:.2f} l S 0 G"
+    )
+    canvas.y -= 16.0
+
+    ref_now = now or datetime.now(timezone.utc)
+    canvas.draw_wrapped(ref_now.strftime("%B %d, %Y"), font_size=9.5, leading=13.0, gray=0.25)
+    canvas.y -= 4.0
+
+    subject_role = " - ".join(p for p in (title, company) if p)
+    if subject_role:
+        canvas.draw_wrapped(
+            f"Re: Application for {subject_role}",
+            font_size=10.0,
+            leading=14.0,
+            bold=True,
+            gray=0.08,
+        )
+        canvas.y -= 6.0
+
+    letter = cover_letter if cover_letter else fallback_cover_letter(job_record, profile)
+    greeting = str(letter.get("greeting") or "Dear Hiring Team,").strip()
+    paragraphs = [str(p).strip() for p in (letter.get("paragraphs") or []) if str(p).strip()]
+    closing = str(letter.get("closing") or "Sincerely,").strip()
+
+    canvas.draw_wrapped(greeting, font_size=9.8, leading=13.8, gray=0.10)
+    canvas.y -= 6.0
+
+    for para in paragraphs:
+        canvas.draw_wrapped(para, font_size=9.8, leading=13.8, gray=0.12)
+        canvas.y -= 7.0
+
+    canvas.y -= 4.0
+    canvas.draw_wrapped(closing, font_size=9.8, leading=13.8, gray=0.10)
+    canvas.y -= 4.0
+    canvas.draw_wrapped(display_name, font_size=10.0, leading=13.8, bold=True, gray=0.05)
+
+    return canvas.to_bytes(title=pdf_title, author=display_name)
 
 
 def generate_jobs_list_pdf(

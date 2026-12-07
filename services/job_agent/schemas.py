@@ -89,6 +89,17 @@ class TailoredApplication(BaseModel):
     linkedin_search_query: str = Field(..., min_length=1)
 
 
+class CoverLetterDraft(BaseModel):
+    """Grounded tailored cover letter tied to verified candidate claims and the job description."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    greeting: str = Field(default="Dear Hiring Team,", min_length=1)
+    paragraphs: list[str] = Field(..., min_length=2, max_length=4)
+    closing: str = Field(default="Sincerely,", min_length=1)
+    source_claim_ids: list[str] = Field(..., min_length=1)
+
+
 class ProfileClaim(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -103,6 +114,7 @@ class ProfileExperience(BaseModel):
     role: str = Field(..., min_length=1)
     company: str = Field(..., min_length=1)
     period: str = ""
+    scope: str = ""
     highlights: list[str] = Field(default_factory=list)
 
 
@@ -110,7 +122,19 @@ class ProfileProject(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(..., min_length=1)
-    summary: str = Field(..., min_length=1)
+    summary: str = ""
+    stack: str = ""
+    highlights: list[str] = Field(default_factory=list)
+    links: list[str] = Field(default_factory=list)
+
+
+class ProfileLeadership(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(..., min_length=1)
+    organization: str = ""
+    period: str = ""
+    highlights: list[str] = Field(default_factory=list)
 
 
 class ProfileEducation(BaseModel):
@@ -119,6 +143,7 @@ class ProfileEducation(BaseModel):
     degree: str = Field(..., min_length=1)
     institution: str = ""
     status: str = ""
+    details: str = ""
 
 
 class ProfileTierSuggestion(BaseModel):
@@ -141,9 +166,12 @@ class ProfileUpdateDraft(BaseModel):
     location: str = ""
     candidate_summary: str = Field(..., min_length=1)
     skills: list[str] = Field(..., min_length=1)
+    skill_groups: dict[str, list[str]] = Field(default_factory=dict)
     experience: list[ProfileExperience] = Field(default_factory=list)
     projects: list[ProfileProject] = Field(default_factory=list)
+    leadership: list[ProfileLeadership] = Field(default_factory=list)
     education: list[ProfileEducation] = Field(default_factory=list)
+    certifications: list[str] = Field(default_factory=list)
     claims: list[ProfileClaim] = Field(..., min_length=1)
     suggested_tiers: list[ProfileTierSuggestion] = Field(default_factory=list)
     diff_notes: list[str] = Field(default_factory=list)

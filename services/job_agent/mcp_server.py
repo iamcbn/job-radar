@@ -38,12 +38,16 @@ from services.job_agent.agents.outreach_crm import (
 )
 from services.job_agent.agents.tailor_agent import (
     _default_linkedin_query,
+    fallback_cover_letter,
     fallback_grounded_bullets,
     fallback_outreach_message,
+    generate_cover_letter_with_grounding,
     validate_tailor_output,
 )
 from services.job_agent.cv_pdf import (
+    build_cover_letter_filename,
     build_tailored_cv_filename,
+    generate_cover_letter_pdf,
     generate_jobs_list_pdf,
     generate_tailored_cv_pdf,
 )
@@ -62,9 +66,11 @@ from services.job_agent.filters.prerank import filter_and_prerank
 from services.job_agent.grounding import check_grounding, check_outreach_grounding
 from services.job_agent.pipeline import run_daily_pipeline
 from services.job_agent.profile_sync import (
+    extract_pdf_bundle,
     extract_pdf_text,
     fetch_github_summary,
     fetch_portfolio_text,
+    parse_resume_structure,
     save_versioned_profile,
 )
 from services.job_agent.schemas import (
@@ -218,7 +224,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "source_jobs",
-        "description": "Poll configured ATS boards (Greenhouse, Lever, Ashby), remote boards (Remotive, Jobicy, Arbeitnow), custom RSS feeds, and Path C fellowships, then deduplicate and store in SQLite.",
+        "description": "Poll configured ATS boards (Greenhouse, Lever, Ashby, Workable), remote boards (Remotive, Jobicy, Arbeitnow), custom RSS feeds, and Path C fellowships, then deduplicate and store in SQLite.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -373,6 +379,31 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "generate_cover_letter_pdf",
+        "description": "Generate and render a claim-grounded PDF 1.4 tailored Cover Letter for a job_id using verified CV/profile experience and the job description.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "integer", "minimum": 1},
+                "output_path": {"type": "string", "description": "Optional custom output .pdf path."},
+                "greeting": {"type": "string", "description": "Optional custom greeting line."},
+                "paragraphs": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional host-LLM drafted cover letter paragraphs (validated against source_claim_ids).",
+                },
+                "closing": {"type": "string", "description": "Optional custom closing line."},
+                "source_claim_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Verified profile claim IDs cited by paragraphs.",
+                },
+            },
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "export_jobs_pdf",
         "description": "Export matching jobs from SQLite into a multi-page ATS-clean PDF list.",
         "inputSchema": {
@@ -444,9 +475,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "positioning_tiers": {"type": "array", "items": {"type": "object"}},
                 "priority_sectors": {"type": "array", "items": {"type": "string"}},
                 "skills": {"type": "array", "items": {"type": "string"}},
+                "skill_groups": {"type": "object"},
                 "experience": {"type": "array", "items": {"type": "object"}},
                 "projects": {"type": "array", "items": {"type": "object"}},
+                "leadership": {"type": "array", "items": {"type": "object"}},
                 "education": {"type": "array", "items": {"type": "object"}},
+                "certifications": {"type": "array", "items": {"type": "string"}},
                 "claims": {
                     "type": "array",
                     "items": {
@@ -466,7 +500,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "manage_watchlist",
-        "description": "List, add, remove, or replace companies on the ATS watchlist (Greenhouse, Lever, Ashby) without editing JSON manually.",
+        "description": "List, add, remove, or replace companies on the ATS watchlist (Greenhouse, Lever, Ashby, Workable) without editing JSON manually.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -476,7 +510,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "properties": {
                         "slug": {"type": "string"},
                         "name": {"type": "string"},
-                        "ats_type": {"type": "string", "enum": ["greenhouse", "lever", "ashby"]},
+                        "ats_type": {"type": "string", "enum": ["greenhouse", "lever", "ashby", "workable"]},
                         "sector": {"type": "string", "default": "general"},
                     },
                     "required": ["slug", "name", "ats_type"],
@@ -571,7 +605,7 @@ RESOURCE_DEFINITIONS: list[dict[str, Any]] = [
     {
         "uri": "job-radar://watchlist",
         "name": "Company Watchlist",
-        "description": "Configured ATS boards (Greenhouse, Lever, Ashby).",
+        "description": "Configured ATS boards (Greenhouse, Lever, Ashby, Workable).",
         "mimeType": "application/json",
     },
     {
@@ -845,6 +879,9 @@ class JobAgentMCPServer:
         if name == "generate_cv_pdf":
             return self._tool_generate_cv_pdf(args)
 
+        if name == "generate_cover_letter_pdf":
+            return await self._tool_generate_cover_letter_pdf(args)
+
         if name == "export_jobs_pdf":
             return self._tool_export_jobs_pdf(args)
 
@@ -1074,7 +1111,10 @@ class JobAgentMCPServer:
 
         pdf_bytes = generate_tailored_cv_pdf(rec, profile)
         filename = build_tailored_cv_filename(
-            str(rec.get("company") or ""), str(rec.get("title") or ""), job_id
+            str(rec.get("company") or ""),
+            str(rec.get("title") or ""),
+            job_id,
+            candidate_name=str(profile.get("name") or ""),
         )
         out_path = Path(str(args["output_path"])) if args.get("output_path") else (self.config.cv_dir / filename)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1089,6 +1129,59 @@ class JobAgentMCPServer:
                 b.get("text", b) if isinstance(b, dict) else str(b)
                 for b in draft.get("bullets", [])
             ],
+        }
+
+    async def _tool_generate_cover_letter_pdf(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        init_db(self.config.db_path)
+        job_id = int(args["job_id"])
+        rec = get_job_full(self.config.db_path, job_id)
+        if rec is None:
+            return {"ok": False, "error": f"Job #{job_id} not found"}
+
+        profile = self.config.load_profile()
+        raw_paragraphs = args.get("paragraphs")
+        if raw_paragraphs:
+            paragraphs = [str(p).strip() for p in raw_paragraphs if str(p).strip()]
+            claim_ids = [str(c).strip() for c in (args.get("source_claim_ids") or []) if str(c).strip()]
+            allowed_ctx = f"{rec.get('company', '')} {rec.get('title', '')} {str(rec.get('description') or '')[:1000]}"
+            violations = check_outreach_grounding(
+                "\n\n".join(paragraphs),
+                claim_ids,
+                profile,
+                allowed_context_text=allowed_ctx,
+            )
+            if violations:
+                return {"ok": False, "passed": False, "violations": violations}
+            letter: dict[str, Any] = {
+                "greeting": str(args.get("greeting") or f"Dear {rec.get('company') or 'Hiring'} Team,").strip(),
+                "paragraphs": paragraphs,
+                "closing": str(args.get("closing") or "Sincerely,").strip(),
+                "source_claim_ids": claim_ids,
+                "grounding_failed": False,
+            }
+        else:
+            letter = await generate_cover_letter_with_grounding(rec, profile)
+
+        pdf_bytes = generate_cover_letter_pdf(rec, profile, letter)
+        filename = build_cover_letter_filename(
+            str(rec.get("company") or ""),
+            str(rec.get("title") or ""),
+            job_id,
+            candidate_name=str(profile.get("name") or ""),
+        )
+        out_path = Path(str(args["output_path"])) if args.get("output_path") else (self.config.cv_dir / filename)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(pdf_bytes)
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "filename": out_path.name,
+            "output_path": str(out_path),
+            "bytes": len(pdf_bytes),
+            "greeting": letter["greeting"],
+            "paragraphs": letter["paragraphs"],
+            "source_claim_ids": letter.get("source_claim_ids") or [],
+            "grounding_failed": bool(letter.get("grounding_failed")),
         }
 
     def _tool_export_jobs_pdf(self, args: Mapping[str, Any]) -> dict[str, Any]:
@@ -1162,15 +1255,27 @@ class JobAgentMCPServer:
             return {"ok": False, "error": "Resume file exceeds 5 MB limit."}
 
         suffix = path.suffix.lower()
+        pdf_author = ""
+        pdf_links: list[str] = []
         if suffix == ".pdf":
-            resume_text = extract_pdf_text(data)
+            bundle = extract_pdf_bundle(data)
+            resume_text = str(bundle.get("text") or "")
+            pdf_author = str(bundle.get("author") or "")
+            pdf_links = list(bundle.get("links") or [])
         elif suffix in {".txt", ".md", ".markdown"}:
-            resume_text = data.decode("utf-8", errors="replace")[:12000]
+            resume_text = data.decode("utf-8", errors="replace")[:16000]
         else:
             return {"ok": False, "error": f"Unsupported file extension '{suffix}'. Use .pdf, .txt, or .md."}
 
-        github_url = str(args.get("github_url") or "").strip()
-        portfolio_url = str(args.get("portfolio_url") or "").strip()
+        parsed_cv = parse_resume_structure(
+            resume_text,
+            pdf_links=pdf_links,
+            pdf_author=pdf_author,
+            filename=path.name,
+        )
+
+        github_url = str(args.get("github_url") or "").strip() or str((parsed_cv.get("links") or {}).get("github") or "")
+        portfolio_url = str(args.get("portfolio_url") or "").strip() or str((parsed_cv.get("links") or {}).get("portfolio") or "")
         github_summary = ""
         portfolio_text = ""
 
@@ -1191,6 +1296,7 @@ class JobAgentMCPServer:
             "ok": True,
             "file_path": str(path),
             "resume_text": resume_text,
+            "parsed_cv": parsed_cv,
             "github_summary": github_summary,
             "portfolio_text": portfolio_text,
             "current_profile_exists": self.config.profile_path.is_file(),
@@ -1204,10 +1310,10 @@ class JobAgentMCPServer:
             old_profile = json.loads(self.config.effective_profile_path().read_text(encoding="utf-8"))
 
         new_profile = dict(old_profile)
+        new_profile.pop("phone", None)
         scalar_fields = (
             "name",
             "email",
-            "phone",
             "location",
             "display_location",
             "candidate_summary",
@@ -1216,9 +1322,12 @@ class JobAgentMCPServer:
             "positioning_tiers",
             "priority_sectors",
             "skills",
+            "skill_groups",
             "experience",
             "projects",
+            "leadership",
             "education",
+            "certifications",
             "links",
         )
         for key in scalar_fields:
@@ -1260,14 +1369,14 @@ class JobAgentMCPServer:
         if action == "list":
             return {"ok": True, "count": len(watchlist), "companies": watchlist}
 
-        valid_ats = {"greenhouse", "lever", "ashby"}
+        valid_ats = {"greenhouse", "lever", "ashby", "workable"}
         if action == "add":
             comp = dict(args.get("company") or {})
             slug = str(comp.get("slug") or "").strip()
             name = str(comp.get("name") or "").strip()
             ats_type = str(comp.get("ats_type") or "").strip().lower()
             if not slug or not name or ats_type not in valid_ats:
-                raise ValueError("company requires slug, name, and ats_type in {greenhouse, lever, ashby}.")
+                raise ValueError("company requires slug, name, and ats_type in {greenhouse, lever, ashby, workable}.")
             entry = {
                 "slug": slug,
                 "name": name,

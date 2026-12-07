@@ -53,7 +53,7 @@ If you configure `PRIVATE_LLM_URL` (e.g., local Ollama `http://localhost:11434/v
 | `init_workspace` | Create working config files from templates, init SQLite DB, and create `cv_exports/` |
 | `extract_resume_file` | Read local `.pdf`/`.txt`/`.md` resume and optional public GitHub/portfolio URLs |
 | `save_profile` | Save/update structured `profile.json` with immutable `profile_versions/` backup |
-| `manage_watchlist` | `list`, `add`, `remove`, or `replace` Greenhouse/Lever/Ashby watchlist companies |
+| `manage_watchlist` | `list`, `add`, `remove`, or `replace` Greenhouse/Lever/Ashby/Workable watchlist companies |
 | `configure_sources` | Toggle Remotive/Jobicy/Arbeitnow/Path C or add/remove custom RSS feeds |
 | `source_jobs` | Poll watchlist ATS APIs, remote boards, RSS feeds, and Path C fellowships |
 | `prerank_jobs` | Run Stage 2 deterministic rules and MiniLM / TF-IDF pre-ranking |

@@ -466,3 +466,331 @@ def test_sunday_growth_agent_metrics_and_sprint(tmp_path: Path):
     assert res["metrics"]["top_missing_skills"][0]["skill"].lower() == "kubernetes"
     assert res["metrics"]["top_missing_skills"][0]["count"] == 2
     assert res["sprint"]["focus_skills"] == ["Kubernetes"]
+
+
+def test_cv_and_cover_letter_filenames_and_first_surname():
+    from services.job_agent.cv_pdf import (
+        build_cover_letter_filename,
+        build_tailored_cv_filename,
+        format_first_and_surname,
+    )
+
+    assert format_first_and_surname("DOE, JANE MARIE") == "Jane Doe"
+    assert format_first_and_surname("Jane Marie Doe") == "Jane Doe"
+    assert (
+        build_tailored_cv_filename("Melotech", "Data Scientist", 42, candidate_name="DOE, JANE MARIE")
+        == "Jane_Doe_Data_Scientist_Melotech.pdf"
+    )
+    assert (
+        build_cover_letter_filename("Melotech", "Data Scientist", 42, candidate_name="DOE, JANE MARIE")
+        == "Jane_Doe_Cover_Letter_Data_Scientist_Melotech.pdf"
+    )
+    assert (
+        build_tailored_cv_filename("PostHog", "AI Research Engineer", 7, candidate_name="")
+        == "CV_PostHog_AI_Research_Engineer.pdf"
+    )
+
+
+def test_parse_resume_structure_and_lossless_sync_excludes_phone(tmp_path: Path):
+    from services.job_agent.profile_sync import parse_resume_structure, sync_profile_from_discord
+    from services.job_agent.schemas import ProfileClaim, ProfileUpdateDraft
+
+    sample_cv = """DOE, JANE MARIE
+
+Toronto, Canada | +1-555-010-9999 | jane.doe@example.com | LinkedIn | GitHub | Portfolio
+
+PROFESSIONAL SUMMARY
+
+Data and ML Scientist building end-to-end AI systems from data pipelines to deployed APIs.
+
+SKILLS
+
+Languages & Libraries: Python, SQL, Pandas, Scikit-learn
+ML & AI: NLP, RAG, Anomaly Detection
+MLOps & Deployment: FastAPI, Docker, Git & GitHub
+
+WORK EXPERIENCE
+
+GridWatch | Remote Monitoring System Analyst    Jun. 2024 – Present
+Analyze, monitor, and ensure RMS of ~550 sites are up to standard.
+• Built an automation system capturing faults across sites with 85% efficiency, reducing detection time by 80%.
+
+NovaBio | Digital Marketing Associate      Mar. 2023 – May 2024
+Initiated, maintained, and analyzed marketing campaigns.
+• Planned and analysed multi-channel campaigns, improving lead generation by 27%.
+
+COMMUNITY & LEADERSHIP
+
+Data Science Lead (Volunteer) — Open Data Guild     | Jan. 2026 – Present
+• Mentor members through structured Q&A sessions.
+
+PROJECTS
+
+Media Recommendation System (In Progress) | GitHub
+Stack: Python, FastAPI, Sentence Transformers, Docker
+• Built a two-stage neural retrieval pipeline using MiniLM sentence embeddings and FastText for
+candidate retrieval, followed by a cross-encoder ranking model.
+• Served recommendations through a FastAPI backend; currently containerizing the full system with
+Docker and migrating to PostgreSQL.
+
+EDUCATION
+
+Open Tech University | Master of Information Technology (AI)
+In View
+
+State University | Bachelor of Science, Biochemistry
+Second Class Upper Division | GPA: 4.05/5.00
+
+ACHIEVEMENTS AND CERTIFICATION
+
+• Data Science Associate – CertOrg (February 21, 2025)
+"""
+
+    parsed = parse_resume_structure(
+        sample_cv,
+        pdf_links=[
+            "mailto:jane.doe@example.com",
+            "http://www.linkedin.com/in/jane-doe",
+            "http://github.com/janedoe",
+            "https://github.com/janedoe/media-recommender",
+        ],
+        pdf_author="Jane Doe",
+        filename="Jane_Doe_CV.pdf",
+    )
+    assert parsed["name"] == "Jane Doe"
+    assert parsed["email"] == "jane.doe@example.com"
+    assert "phone" not in parsed
+    assert parsed["location"] == "Toronto, Canada"
+    assert parsed["links"]["linkedin"] == "https://www.linkedin.com/in/jane-doe"
+    assert parsed["links"]["github"] == "https://github.com/janedoe"
+    assert len(parsed["skill_groups"]) == 3
+    assert "ML & AI" not in parsed["skills"]
+    assert len(parsed["experience"]) == 2
+    assert len(parsed["projects"]) == 1
+    assert len(parsed["projects"][0]["highlights"]) == 2
+    assert len(parsed["leadership"]) == 1
+    assert len(parsed["education"]) == 2
+    assert len(parsed["certifications"]) == 1
+
+    profile_path = tmp_path / "profile.json"
+    init_p = json.loads((ROOT / "config" / "profile.example.json").read_text(encoding="utf-8"))
+    init_p["profile_version"] = 1
+    init_p["phone"] = "+1-555-010-9999"
+    profile_path.write_text(json.dumps(init_p), encoding="utf-8")
+
+    def dc_handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if req.method == "GET" and "/messages?" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "msg_cv_1",
+                        "content": "!profile https://github.com/janedoe https://janedoe.example.dev/",
+                        "attachments": [
+                            {
+                                "filename": "Jane_Doe_CV.txt",
+                                "url": "https://cdn.discordapp.com/attachments/1/2/Jane_Doe_CV.txt",
+                                "size": len(sample_cv),
+                            }
+                        ],
+                    }
+                ],
+            )
+        if url.startswith("https://cdn.discordapp.com/"):
+            return httpx.Response(200, text=sample_cv)
+        if url.startswith("https://api.github.com/users/janedoe/repos"):
+            return httpx.Response(200, json=[])
+        if url.startswith("https://janedoe.example.dev/"):
+            return httpx.Response(200, text="<html><body><p>[REPLACE: unfinished]</p></body></html>")
+        return httpx.Response(404)
+
+    def llm_handler(_: httpx.Request) -> httpx.Response:
+        draft = ProfileUpdateDraft(
+            name="",
+            email="",
+            phone="+1-555-010-9999",
+            location="Toronto, Canada",
+            candidate_summary="Data Scientist.",
+            skills=["Deployment", "Python"],
+            experience=[],
+            projects=[],
+            claims=[
+                ProfileClaim(id="bad", category="project", text="[REPLACE: unfinished]"),
+                ProfileClaim(id="work_01", category="work_experience", text="Built an automation system capturing faults across sites with 85% efficiency, reducing detection time by 80%."),
+            ],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": draft.model_dump_json()}}]})
+
+    env = {"DISCORD_BOT_TOKEN": "tok", "DISCORD_CHAT_CHANNEL_ID": "chat-1"}
+
+    async def _sync():
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(dc_handler)) as http,
+            PrivateLLMClient(
+                base_url="https://private-llm.modal.run",
+                api_key="k",
+                transport=httpx.MockTransport(llm_handler),
+            ) as llm,
+        ):
+            return await sync_profile_from_discord(
+                profile_path=str(profile_path),
+                llm_client=llm,
+                http_client=http,
+                env=env,
+                post_summary=False,
+            )
+
+    res = asyncio.run(_sync())
+    assert res["updated"] is True
+    saved = json.loads(profile_path.read_text(encoding="utf-8"))
+    assert saved["name"] == "Jane Doe"
+    assert "phone" not in saved
+    assert len(saved["experience"]) == 2
+    assert len(saved["projects"]) == 1
+    assert "Deployment" not in saved["skills"]
+    assert all("[REPLACE:" not in c["text"] for c in saved["claims"])
+
+
+def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Path):
+    import io
+    from pypdf import PdfReader
+    from services.job_agent.agents.tailor_agent import generate_cover_letter_with_grounding
+    from services.job_agent.cv_pdf import generate_cover_letter_pdf
+    from services.job_agent.discord_bot.chat_assistant import execute_slash_command
+    from services.job_agent.schemas import CoverLetterDraft
+
+    db_path = str(tmp_path / "cl.db")
+    jid = _seed_job_with_eval(db_path, external_id="cl-radar-1", company="Melotech")
+    profile = json.loads((ROOT / "config" / "profile.example.json").read_text(encoding="utf-8"))
+    profile["name"] = "DOE, JANE MARIE"
+    profile["phone"] = "+1-555-010-9999"
+    profile["display_location"] = "Remote (EST / EU overlap)"
+    profile["skill_groups"] = {"Languages": ["Python", "SQL"], "ML & AI": ["Anomaly Detection", "RAG"]}
+    profile["leadership"] = [{"role": "Mentor", "organization": "OpenData", "period": "2025 - Present", "highlights": ["Mentored fellows."]}]
+    profile["certifications"] = ["Data Science Cert (2025)"]
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(json.dumps(profile), encoding="utf-8")
+
+    # 1. Direct CV PDF excludes phone & renders faithful sections + metadata
+    cv_bytes = generate_tailored_cv_pdf(
+        {"job_id": jid, "title": "Data Scientist", "company": "Melotech", "description": "Python Anomaly Detection"},
+        profile,
+        env={"CANDIDATE_PHONE": "+1-555-010-8888"},
+    )
+    cv_reader = PdfReader(io.BytesIO(cv_bytes))
+    assert cv_reader.metadata["/Title"] == "Jane Doe - Data Scientist - Melotech"
+    assert cv_reader.metadata["/Author"] == "Jane Doe"
+    cv_text = "\n".join(p.extract_text() or "" for p in cv_reader.pages)
+    assert "Jane Doe" in cv_text
+    assert "Data Scientist - Melotech" in cv_text
+    assert "555-010" not in cv_text
+    assert "WORK EXPERIENCE" in cv_text or "EXPERIENCE" in cv_text or "PROJECTS" in cv_text
+    assert "COMMUNITY & LEADERSHIP" in cv_text
+    assert "ACHIEVEMENTS AND CERTIFICATIONS" in cv_text
+
+    # 2. Grounded cover letter retry + PDF rendering + approve & /ask multi-attachment
+    attempts = 0
+    dc_calls: list[tuple[str, str, bytes]] = []
+
+    def dc_handler(req: httpx.Request) -> httpx.Response:
+        dc_calls.append((req.method, str(req.url), req.content))
+        return httpx.Response(200, json={"id": "ok"})
+
+    def llm_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        body = json.loads(req.content.decode("utf-8"))
+        if "response_format" in body:
+            attempts += 1
+            if attempts == 1:
+                bad = CoverLetterDraft(
+                    greeting="Dear Melotech Hiring Team,",
+                    paragraphs=[
+                        "Applying for Data Scientist at Melotech.",
+                        "I delivered 99% uptime improvement in telemetry.",
+                    ],
+                    closing="Sincerely,",
+                    source_claim_ids=["work_telemetry_01"],
+                )
+                return httpx.Response(200, json={"choices": [{"message": {"content": bad.model_dump_json()}}]})
+            good = CoverLetterDraft(
+                greeting="Dear Melotech Hiring Team,",
+                paragraphs=[
+                    "I am excited to apply for the Data Scientist role at Melotech.",
+                    "I monitored IoT telemetry across 120 field sites over 2 years.",
+                    "Based in Remote (EST / EU overlap), I look forward to speaking with you.",
+                ],
+                closing="Sincerely,",
+                source_claim_ids=["work_telemetry_01"],
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": good.model_dump_json()}}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": f"Prepared cover letter for #{jid}."}}]})
+
+    env = {
+        "DISCORD_APPLICATION_ID": "app-1",
+        "DISCORD_BOT_TOKEN": "bot-tok",
+        "DISCORD_OUTREACH_CHANNEL_ID": "outreach-chan",
+    }
+
+    async def _run():
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(dc_handler)) as dc,
+            PrivateLLMClient(
+                base_url="https://private-llm.modal.run",
+                api_key="tok",
+                transport=httpx.MockTransport(llm_handler),
+            ) as llm,
+        ):
+            letter = await generate_cover_letter_with_grounding(
+                {"job_id": jid, "title": "Data Scientist", "company": "Melotech", "description": "Python telemetry"},
+                profile,
+                llm_client=llm,
+            )
+            cl_pdf = generate_cover_letter_pdf(
+                {"job_id": jid, "title": "Data Scientist", "company": "Melotech"},
+                profile,
+                letter,
+                env={"CANDIDATE_PHONE": "+1-555-010-8888"},
+            )
+            r_app = await execute_button_action(
+                "approve",
+                jid,
+                "tok-app",
+                db_path=db_path,
+                feedback_path=tmp_path / "fb.jsonl",
+                profile_path=profile_path,
+                env=env,
+                discord_client=dc,
+                llm_client=llm,
+            )
+            r_ask = await execute_slash_command(
+                "ask",
+                {"question": f"Write a cover letter for #{jid}"},
+                "chat-1",
+                "tok-ask",
+                db_path=db_path,
+                profile_path=profile_path,
+                llm_client=llm,
+                discord_client=dc,
+                env=env,
+            )
+            return letter, cl_pdf, r_app, r_ask
+
+    letter, cl_pdf, r_app, r_ask = asyncio.run(_run())
+    assert attempts >= 2
+    assert letter["grounding_failed"] is False
+    cl_reader = PdfReader(io.BytesIO(cl_pdf))
+    assert cl_reader.metadata["/Title"] == "Jane Doe - Cover Letter - Data Scientist - Melotech"
+    cl_text = "\n".join(p.extract_text() or "" for p in cl_reader.pages)
+    assert "555-010" not in cl_text
+    assert "Remote (EST / EU overlap)" in cl_text
+
+    assert r_app["ok"] is True
+    outreach_posts = [body for m, u, body in dc_calls if m == "POST" and "outreach-chan" in u]
+    assert b"Jane_Doe_Telemetry_Data_Scientist_Melotech.pdf" in outreach_posts[0]
+    assert b"Jane_Doe_Cover_Letter_Telemetry_Data_Scientist_Melotech.pdf" in outreach_posts[0]
+
+    assert r_ask["attached_cover_letter"] is True
+    assert r_ask["attached_cv"] is False
+    cl_patch = [body for m, u, body in dc_calls if m == "PATCH" and "tok-ask" in u][0]
+    assert b"Jane_Doe_Cover_Letter_Telemetry_Data_Scientist_Melotech.pdf" in cl_patch

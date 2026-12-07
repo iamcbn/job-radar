@@ -51,7 +51,7 @@ If the MCP server is connected, prefer calling the MCP tools directly (or invoke
    - `work_authorization`: `{"local_locations": [...], "allowed_modes": [...], "allowed_remote_regions": [...], "requires_visa_sponsorship": ...}`
    - `targeting`: `{"seniority_level": ..., "exclude_senior_titles": ..., "max_required_years": ..., "target_role_keywords": [...], "unrelated_dept_keywords": [...]}`
    - `positioning_tiers`, `priority_sectors`, `skills`, `experience`, `projects`, `education`, and verified `claims` (`[{"id": "...", "category": "...", "text": "..."}]`)
-3. Optionally customize `manage_watchlist` (add/remove Greenhouse, Lever, or Ashby companies) and `configure_sources` (enable/disable Remotive, Jobicy, Arbeitnow, Path C fellowships, or add regional RSS feeds).
+3. Optionally customize `manage_watchlist` (add/remove Greenhouse, Lever, Ashby, or Workable companies) and `configure_sources` (enable/disable Remotive, Jobicy, Arbeitnow, Path C fellowships, or add regional RSS feeds).
 
 ### 4. Run First Job Scan & Present Results
 1. Call `source_jobs` (fetches live jobs into SQLite).

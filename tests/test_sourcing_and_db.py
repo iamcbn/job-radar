@@ -15,6 +15,7 @@ from services.job_agent.schemas import NormalizedJob
 from services.job_agent.sources.ashby import parse_ashby
 from services.job_agent.sources.greenhouse import parse_greenhouse
 from services.job_agent.sources.lever import parse_lever
+from services.job_agent.sources.workable import parse_workable
 from services.job_agent.sources.remote_boards import (
     fetch_remotive,
     load_path_c_programs,
@@ -89,6 +90,32 @@ def test_ashby_parser():
     assert jobs[0].source == "ashby"
     assert jobs[0].raw_salary_text == "$190K - $240K"
     assert jobs[0].is_remote is False
+
+
+def test_workable_parser():
+    sample = {
+        "jobs": [
+            {
+                "title": "Data Analyst",
+                "shortcode": "ABC123",
+                "url": "https://apply.workable.com/j/ABC123",
+                "city": "Lagos",
+                "state": "Lagos",
+                "country": "Nigeria",
+                "telecommuting": False,
+                "description": "<p>Analyze credit &amp; risk data.</p>",
+                "published_on": "2026-12-03",
+            }
+        ]
+    }
+    jobs = parse_workable(sample, "Kuda")
+    assert len(jobs) == 1
+    assert jobs[0].source == "workable"
+    assert jobs[0].external_id == "ABC123"
+    assert jobs[0].location == "Lagos, Nigeria"
+    assert jobs[0].is_remote is False
+    assert jobs[0].description == "Analyze credit & risk data."
+    assert jobs[0].published_at == "2026-12-03"
 
 
 def test_remote_boards_parsers():
@@ -179,7 +206,7 @@ def test_generic_rss_parser():
         <link>https://jobs.example.org/1001/cbm.html</link>
         <guid>https://jobs.example.org/1001/cbm.html</guid>
         <pubDate>Fri, 04 Dec 2026 09:38:32 +0100</pubDate>
-        <description>&lt;p&gt;ExampleGrid is hiring. The position is located in Manchester. Salary: GBP 42,000/year.&lt;/p&gt;</description>
+        <description>&lt;p&gt;ExampleGrid is hiring&mdash;apply today. The position is located in Manchester. Salary: GBP 42,000/year.&lt;/p&gt;</description>
       </item>
       <item>
         <title>Graduate Data Analyst (Remote) at CloudOps</title>
@@ -285,7 +312,7 @@ def test_repost_detection_after_14_days(tmp_path: Path):
 def test_watchlist_and_path_c_example_templates():
     watchlist = json.loads((ROOT / "config" / "watchlist.example.json").read_text(encoding="utf-8"))
     assert len(watchlist) >= 10
-    valid_ats = {"greenhouse", "lever", "ashby"}
+    valid_ats = {"greenhouse", "lever", "ashby", "workable"}
     for entry in watchlist:
         assert entry["slug"]
         assert entry["name"]

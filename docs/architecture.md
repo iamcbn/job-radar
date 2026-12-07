@@ -7,7 +7,7 @@ Job Radar separates **high-volume CPU ingestion and deterministic filtering** fr
 ## 1. Six-Stage Pipeline Overview
 
 1. **Stage 1 — Ingestion & Longitudinal Tracking (CPU Cron)**
-   - Polls global ATS APIs (Greenhouse, Lever, Ashby), remote job boards, regional RSS feeds, and curated research fellowship feeds.
+   - Polls global ATS APIs (Greenhouse, Lever, Ashby, Workable), remote job boards, regional RSS feeds, and curated research fellowship feeds.
    - Normalizes every posting into a unified `NormalizedJob` schema and computes SHA-256 content hashes.
    - Tracks `first_seen_at`, `last_seen_at`, `times_seen`, and `repost_count` (>14-day reappearance increments `repost_count`) in `job_snapshots` so downstream trust scoring detects stale/reposted roles without relying solely on text heuristics.
 

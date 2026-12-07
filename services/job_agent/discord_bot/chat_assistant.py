@@ -10,8 +10,11 @@ from typing import Any, Callable, Mapping
 import httpx
 
 from services.job_agent.agents.comp_router import ROUTE_PATH_C
+from services.job_agent.agents.tailor_agent import generate_cover_letter_with_grounding
 from services.job_agent.cv_pdf import (
+    build_cover_letter_filename,
     build_tailored_cv_filename,
+    generate_cover_letter_pdf,
     generate_jobs_list_pdf,
     generate_tailored_cv_pdf,
 )
@@ -96,6 +99,12 @@ SLASH_COMMANDS: list[dict[str, Any]] = [
             {
                 "name": "attach_cv",
                 "description": "Attach tailored CV PDF for the referenced Job ID",
+                "type": 5,
+                "required": False,
+            },
+            {
+                "name": "attach_cover_letter",
+                "description": "Attach tailored Cover Letter PDF for the referenced Job ID",
                 "type": 5,
                 "required": False,
             },
@@ -245,8 +254,9 @@ async def patch_interaction_reply(
     content: str = "",
     embeds: list[dict[str, Any]] | None = None,
     attachment: tuple[str, bytes, str] | None = None,
+    attachments: list[tuple[str, bytes, str]] | None = None,
 ) -> None:
-    """Edit the deferred @original interaction response with text, embeds, and optional PDF."""
+    """Edit the deferred @original interaction response with text, embeds, and optional PDFs."""
     if not app_id or not interaction_token:
         return
     url = f"{DISCORD_API_BASE}/webhooks/{app_id}/{interaction_token}/messages/@original"
@@ -258,14 +268,20 @@ async def patch_interaction_reply(
     if not body:
         body["content"] = "Done."
 
+    all_attachments: list[tuple[str, bytes, str]] = []
     if attachment is not None:
+        all_attachments.append(attachment)
+    if attachments:
+        all_attachments.extend(attachments)
+
+    if all_attachments:
         await _post_discord_with_retry(
             client,
             url,
             {},
             method="PATCH",
             data={"payload_json": json.dumps(body)},
-            files={"files[0]": attachment},
+            files={f"files[{i}]": att for i, att in enumerate(all_attachments)},
         )
     else:
         await _post_discord_with_retry(client, url, {}, body, method="PATCH")
@@ -534,6 +550,7 @@ async def execute_slash_command(
             question = str(options.get("question") or "").strip()
             explicit_jid = options.get("job_id")
             attach_cv = bool(options.get("attach_cv"))
+            attach_cover_letter = bool(options.get("attach_cover_letter"))
             ref_ids, search_terms = _extract_query_terms(question)
             wants_recent = bool(_RECENCY_RE.search(question))
             if explicit_jid is not None:
@@ -694,31 +711,72 @@ async def execute_slash_command(
                 if inspect.isawaitable(res):
                     await res
 
-            attachment: tuple[str, bytes, str] | None = None
+            attachments: list[tuple[str, bytes, str]] = []
+            wants_cover_letter = attach_cover_letter or (
+                len(referenced_jobs) == 1
+                and bool(re.search(r"\b(?:cover\s+letter|application\s+letter|motivation\s+letter)\b", question, re.I))
+            )
             wants_cv = attach_cv or (
-                len(referenced_jobs) == 1 and bool(re.search(r"\b(?:cv|resume|pdf)\b", question, re.I))
+                len(referenced_jobs) == 1
+                and (
+                    bool(re.search(r"\b(?:cv|resume)\b", question, re.I))
+                    or (bool(re.search(r"\bpdf\b", question, re.I)) and not wants_cover_letter)
+                )
             )
             attached_cv = bool(wants_cv and referenced_jobs and profile)
-            if attached_cv:
+            attached_cover_letter = bool(wants_cover_letter and referenced_jobs and profile)
+            if attached_cv or attached_cover_letter:
                 target = referenced_jobs[0]
-                pdf_bytes = generate_tailored_cv_pdf(target, profile, env=src_env)
-                fname = build_tailored_cv_filename(
-                    str(target.get("company") or ""), str(target.get("title") or ""), int(target["job_id"])
-                )
-                attachment = (fname, pdf_bytes, "application/pdf")
+                cand_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "")
+                if attached_cv:
+                    pdf_bytes = generate_tailored_cv_pdf(target, profile, env=src_env)
+                    fname = build_tailored_cv_filename(
+                        str(target.get("company") or ""),
+                        str(target.get("title") or ""),
+                        int(target["job_id"]),
+                        candidate_name=cand_name,
+                    )
+                    attachments.append((fname, pdf_bytes, "application/pdf"))
+                if attached_cover_letter:
+                    cover_letter = await generate_cover_letter_with_grounding(
+                        target,
+                        profile,
+                        llm_client=llm_client,
+                        model=model_id,
+                        env=src_env,
+                    )
+                    cl_bytes = generate_cover_letter_pdf(
+                        target,
+                        profile,
+                        cover_letter,
+                        env=src_env,
+                        now=ref_now,
+                    )
+                    cl_fname = build_cover_letter_filename(
+                        str(target.get("company") or ""),
+                        str(target.get("title") or ""),
+                        int(target["job_id"]),
+                        candidate_name=cand_name,
+                    )
+                    attachments.append((cl_fname, cl_bytes, "application/pdf"))
             elif wants_list_pdf:
-                attachment = _build_jobs_pdf_attachment(list_rows, intent_route, ref_now)
+                attachments.append(_build_jobs_pdf_attachment(list_rows, intent_route, ref_now))
 
             reply_text = f"> **Q:** {_truncate(' '.join(question.split()), 220)}\n\n{answer}" if question else answer
             await patch_interaction_reply(
-                dc, app_id, interaction_token, content=reply_text[:1950], attachment=attachment
+                dc,
+                app_id,
+                interaction_token,
+                content=reply_text[:1950],
+                attachments=attachments or None,
             )
             return {
                 "ok": True,
                 "command": "ask",
                 "referenced_job_ids": [r.get("job_id") for r in referenced_jobs],
                 "attached_cv": attached_cv,
-                "attached_pdf": attachment is not None,
+                "attached_cover_letter": attached_cover_letter,
+                "attached_pdf": bool(attachments),
             }
         except Exception as exc:
             try:

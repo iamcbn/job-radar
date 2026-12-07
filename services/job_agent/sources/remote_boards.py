@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import html.entities
 import json
 import re
 import time
@@ -16,12 +17,33 @@ from services.job_agent.schemas import NormalizedJob
 from services.job_agent.sources import USER_AGENT, epoch_to_iso, get_json, is_remote_text
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_XML_ENTITIES = frozenset({"amp", "lt", "gt", "quot", "apos"})
+_NAMED_ENTITY_RE = re.compile(r"&([a-zA-Z][a-zA-Z0-9]+);")
 _LOC_IN_DESC_RE = re.compile(r"located\s+in\s+([^.\n,;]+)", re.IGNORECASE)
 _SALARY_IN_DESC_RE = re.compile(r"\bsalary\s*:\s*([^\n.]{2,60})", re.IGNORECASE)
 
 
 def _strip_html(raw: str) -> str:
     return " ".join(_HTML_TAG_RE.sub(" ", html.unescape(raw or "")).split())
+
+
+def _sanitize_rss_xml(xml_bytes: bytes | str) -> str:
+    if isinstance(xml_bytes, bytes):
+        try:
+            text = xml_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            text = xml_bytes.decode("latin-1")
+    else:
+        text = xml_bytes
+
+    def _replace_entity(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name in _XML_ENTITIES:
+            return match.group(0)
+        cp = html.entities.name2codepoint.get(name)
+        return f"&#{cp};" if cp is not None else match.group(0)
+
+    return _NAMED_ENTITY_RE.sub(_replace_entity, text)
 
 
 def parse_remotive(data: dict[str, Any]) -> list[NormalizedJob]:
@@ -188,7 +210,7 @@ def parse_rss_feed(
     default_location: str = "",
 ) -> list[NormalizedJob]:
     """Normalize a standard RSS 2.0 job feed into NormalizedJob records."""
-    root = ET.fromstring(xml_bytes)
+    root = ET.fromstring(_sanitize_rss_xml(xml_bytes))
     jobs: list[NormalizedJob] = []
     for item in root.findall(".//item"):
         raw_title = html.unescape((item.findtext("title") or "").strip())

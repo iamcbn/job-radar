@@ -260,15 +260,23 @@ async def send_discord_embeds(
     *,
     components_list: list[list[dict[str, Any]]] | None = None,
     attachment: tuple[str, bytes, str] | None = None,
+    attachments: list[tuple[str, bytes, str]] | None = None,
     batch_size: int = 2,
     delay_seconds: float = 0.5,
     client: httpx.AsyncClient | None = None,
 ) -> int:
-    """Send 1-2 embeds (or 1 embed + components/attachment when interactive) with 429 Retry-After handling."""
+    """Send 1-2 embeds (or 1 embed + components/attachments when interactive) with 429 Retry-After handling."""
     if not embeds:
         return 0
     if components_list is not None and len(components_list) != len(embeds):
         raise ValueError("components_list length must match embeds length.")
+    all_attachments: list[tuple[str, bytes, str]] = []
+    if attachment is not None:
+        all_attachments.append(attachment)
+    if attachments:
+        all_attachments.extend(attachments)
+    files_payload = {f"files[{i}]": att for i, att in enumerate(all_attachments)} if all_attachments else None
+
     step = max(1, min(2, batch_size))
     url = f"https://discord.com/api/v10/channels/{channel_id}/messages"
     headers = {"Authorization": f"Bot {bot_token}"}
@@ -280,13 +288,13 @@ async def send_discord_embeds(
         if components_list is not None:
             for idx, (embed, components) in enumerate(zip(embeds, components_list)):
                 body: dict[str, Any] = {"embeds": [embed], "components": components}
-                if attachment is not None and idx == 0:
+                if files_payload is not None and idx == 0:
                     await _post_discord_with_retry(
                         http,
                         url,
                         headers,
                         data={"payload_json": json.dumps(body)},
-                        files={"files[0]": attachment},
+                        files=files_payload,
                     )
                 else:
                     await _post_discord_with_retry(http, url, headers, body)
@@ -297,13 +305,13 @@ async def send_discord_embeds(
             batches = [embeds[i : i + step] for i in range(0, len(embeds), step)]
             for idx, batch in enumerate(batches):
                 body = {"embeds": batch}
-                if attachment is not None and idx == 0:
+                if files_payload is not None and idx == 0:
                     await _post_discord_with_retry(
                         http,
                         url,
                         headers,
                         data={"payload_json": json.dumps(body)},
-                        files={"files[0]": attachment},
+                        files=files_payload,
                     )
                 else:
                     await _post_discord_with_retry(http, url, headers, body)

@@ -27,10 +27,64 @@ DISCORD_API_BASE = "https://discord.com/api/v10"
 DISCORD_ATTACHMENT_HOSTS = {"cdn.discordapp.com", "media.discordapp.net"}
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 
-_URL_RE = re.compile(r"https://[^\s<>()]+", re.IGNORECASE)
-_GITHUB_USER_RE = re.compile(r"^https://(?:www\.)?github\.com/([A-Za-z0-9-]+)(?:[/?#].*)?$", re.IGNORECASE)
+_URL_RE = re.compile(r"https?://[^\s<>()]+", re.IGNORECASE)
+_GITHUB_USER_RE = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9-]+)(?:[/?#].*)?$", re.IGNORECASE)
+_GITHUB_ROOT_RE = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9-]+)/?$", re.IGNORECASE)
+_LINKEDIN_PROFILE_RE = re.compile(r"^https?://(?:[a-z]{2,3}\.)?linkedin\.com/in/[A-Za-z0-9_-]+/?$", re.IGNORECASE)
 _STRIP_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style)[^>]*>.*?</(?:script|style)>", re.IGNORECASE | re.DOTALL)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_REPLACE_PLACEHOLDER_RE = re.compile(r"\[REPLACE:[^\]]*\]", re.IGNORECASE)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_PHONE_RE = re.compile(r"(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{3,4}")
+
+_SECTION_ALIASES: dict[str, str] = {
+    "PROFESSIONAL SUMMARY": "summary",
+    "SUMMARY": "summary",
+    "PROFILE": "summary",
+    "SKILLS": "skills",
+    "TECHNICAL SKILLS": "skills",
+    "CORE SKILLS": "skills",
+    "WORK EXPERIENCE": "experience",
+    "EXPERIENCE": "experience",
+    "PROFESSIONAL EXPERIENCE": "experience",
+    "EMPLOYMENT": "experience",
+    "PROJECTS": "projects",
+    "SELECTED PROJECTS": "projects",
+    "KEY PROJECTS": "projects",
+    "COMMUNITY & LEADERSHIP": "leadership",
+    "COMMUNITY AND LEADERSHIP": "leadership",
+    "LEADERSHIP": "leadership",
+    "VOLUNTEERING": "leadership",
+    "EDUCATION": "education",
+    "ACHIEVEMENTS AND CERTIFICATION": "certifications",
+    "ACHIEVEMENTS AND CERTIFICATIONS": "certifications",
+    "ACHIEVEMENTS & CERTIFICATIONS": "certifications",
+    "CERTIFICATIONS": "certifications",
+    "CERTIFICATIONS & ACHIEVEMENTS": "certifications",
+}
+_BULLET_PREFIX_RE = re.compile(r"^\s*(?:[•\u2022\u25aa\u25cf\-\*])\s+(.*)$")
+_PERIOD_RE = re.compile(
+    r"((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z.]*\s+\d{4}\s*[-–—]\s*(?:Present|Current|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z.]*\s+\d{4}|\d{4})|\b\d{4}\s*[-–—]\s*(?:Present|Current|\d{4}))\s*$",
+    re.IGNORECASE,
+)
+_ROLE_KEYWORD_RE = re.compile(
+    r"\b(?:analyst|engineer|scientist|associate|intern|manager|developer|lead|consultant|specialist|director|researcher|architect|fellow)\b",
+    re.IGNORECASE,
+)
+_EDU_INST_RE = re.compile(r"\b(?:university|college|institute|school|polytechnic|academy)\b", re.IGNORECASE)
+_EDU_DEGREE_RE = re.compile(r"\b(?:master|bachelor|bsc|msc|phd|diploma|degree|associate|certificate|mba|beng|meng)\b", re.IGNORECASE)
+_STACK_PREFIX_RE = re.compile(r"^(?:stack|tech\s*stack|tools)\s*:\s*(.+)$", re.IGNORECASE)
+_BAD_AUTHOR_WORDS = frozenset({"microsoft", "word", "admin", "user", "author", "google", "adobe", "acrobat", "document", "unknown"})
+_SKILL_CATEGORY_HEADINGS = frozenset(
+    {
+        "languages & libraries",
+        "ml & ai",
+        "mlops & deployment",
+        "deployment",
+        "data & bi tools",
+        "domain knowledge",
+    }
+)
 
 
 def _is_safe_https_url(url: str) -> bool:
@@ -51,11 +105,41 @@ def _is_safe_https_url(url: str) -> bool:
         return "." in host
 
 
-def extract_pdf_text(data: bytes, max_chars: int = 12000) -> str:
-    """Extract text from PDF bytes using pypdf."""
+def _normalize_external_url(url: str) -> str:
+    clean = (url or "").strip().rstrip(".,;:!?")
+    if clean.lower().startswith("http://"):
+        parsed = urlparse(clean)
+        host = (parsed.hostname or "").lower()
+        if host.endswith(("linkedin.com", "github.com", "datacamp.com", "streamlit.app")):
+            clean = "https://" + clean[7:]
+    return clean
+
+
+def extract_pdf_bundle(data: bytes, max_chars: int = 16000) -> dict[str, Any]:
+    """Extract text, PDF /Author metadata, and deduplicated /Annots hyperlinks from PDF bytes."""
     reader = PdfReader(io.BytesIO(data))
     pages = [(page.extract_text() or "").strip() for page in reader.pages]
-    return "\n".join(p for p in pages if p)[:max_chars]
+    text = "\n".join(p for p in pages if p)[:max_chars]
+    meta = reader.metadata or {}
+    author = str(meta.get("/Author") or "").strip()
+    links: list[str] = []
+    seen_links: set[str] = set()
+    for page in reader.pages:
+        for annot in page.get("/Annots") or []:
+            try:
+                obj = annot.get_object()
+                uri = str(((obj.get("/A") or {}).get("/URI")) or "").strip()
+            except Exception:
+                uri = ""
+            if uri and uri not in seen_links:
+                seen_links.add(uri)
+                links.append(uri)
+    return {"text": text, "author": author, "links": links}
+
+
+def extract_pdf_text(data: bytes, max_chars: int = 12000) -> str:
+    """Extract text from PDF bytes using pypdf."""
+    return extract_pdf_bundle(data, max_chars=max_chars)["text"]
 
 
 def parse_profile_urls(content: str) -> tuple[str | None, str | None]:
@@ -63,7 +147,7 @@ def parse_profile_urls(content: str) -> tuple[str | None, str | None]:
     github_url: str | None = None
     portfolio_url: str | None = None
     for raw in _URL_RE.findall(content or ""):
-        url = raw.rstrip(".,;:!?")
+        url = _normalize_external_url(raw)
         if not _is_safe_https_url(url):
             continue
         if _GITHUB_USER_RE.match(url):
@@ -72,6 +156,388 @@ def parse_profile_urls(content: str) -> tuple[str | None, str | None]:
         elif portfolio_url is None:
             portfolio_url = url
     return github_url, portfolio_url
+
+
+def normalize_candidate_name(raw_name: str, pdf_author: str = "") -> str:
+    """Normalize 'SURNAME, FIRST [MIDDLE]' or ALL-CAPS names into clean 'First Surname'."""
+    def _clean_words(text: str) -> list[str]:
+        return [w for w in re.split(r"\s+", re.sub(r"[^A-Za-z'\-\s]", " ", text or "").strip()) if w]
+
+    def _title_word(w: str) -> str:
+        return w.title() if (w.isupper() or w.islower()) else w
+
+    raw_tokens = {t.lower() for t in _clean_words(raw_name)}
+    author_words = _clean_words(pdf_author)
+    if (
+        2 <= len(author_words) <= 4
+        and not any(w.lower() in _BAD_AUTHOR_WORDS for w in author_words)
+        and (not raw_tokens or any(w.lower() in raw_tokens for w in author_words))
+    ):
+        return " ".join(_title_word(w) for w in author_words)
+
+    raw_clean = " ".join((raw_name or "").split()).strip()
+    if not raw_clean:
+        return ""
+    if "," in raw_clean:
+        surname_part, given_part = [p.strip() for p in raw_clean.split(",", 1)]
+        surname_words = _clean_words(surname_part)
+        given_words = _clean_words(given_part)
+        if given_words and surname_words:
+            return f"{_title_word(given_words[0])} {_title_word(surname_words[0])}"
+
+    words = _clean_words(raw_clean)
+    if len(words) >= 2:
+        return f"{_title_word(words[0])} {_title_word(words[-1])}"
+    return _title_word(words[0]) if words else ""
+
+
+def _split_role_and_company(left: str) -> tuple[str, str]:
+    """Split 'Company | Role' or 'Role - Company' into (role, company)."""
+    parts = [p.strip() for p in re.split(r"\s*\|\s*|\s+[—–-]\s+", left) if p.strip()]
+    if len(parts) < 2:
+        return (parts[0] if parts else "", "")
+    first, second = parts[0], " - ".join(parts[1:])
+    first_is_role = bool(_ROLE_KEYWORD_RE.search(first))
+    second_is_role = bool(_ROLE_KEYWORD_RE.search(second))
+    if second_is_role and not first_is_role:
+        return second, first
+    if first_is_role and not second_is_role:
+        return first, second
+    return second, first
+
+
+def _join_wrapped_lines(lines: list[str]) -> str:
+    return " ".join(" ".join(line.split()) for line in lines if line.strip()).strip()
+
+
+def _parse_bullets_and_intro(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Split section/entry lines into (intro_lines, bullet_strings) joining wrapped continuations."""
+    intro: list[str] = []
+    bullets: list[str] = []
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        m = _BULLET_PREFIX_RE.match(line)
+        if m:
+            bullets.append(" ".join(m.group(1).split()))
+        elif bullets:
+            bullets[-1] = f"{bullets[-1]} {' '.join(line.split())}".strip()
+        else:
+            intro.append(" ".join(line.split()))
+    return intro, bullets
+
+
+def parse_resume_structure(
+    resume_text: str,
+    *,
+    pdf_links: list[str] | None = None,
+    pdf_author: str = "",
+    filename: str = "",
+) -> dict[str, Any]:
+    """Deterministically parse structured CV sections, contacts, and links from extracted text."""
+    raw_lines = [ln.rstrip() for ln in (resume_text or "").splitlines()]
+    header_lines: list[str] = []
+    sections: dict[str, list[str]] = {}
+    section_order: list[str] = []
+    current_sec: str | None = None
+
+    for raw in raw_lines:
+        stripped = " ".join(raw.split()).strip()
+        if not stripped:
+            if current_sec is not None:
+                sections[current_sec].append("")
+            continue
+        canon = _SECTION_ALIASES.get(stripped.upper().rstrip(":"))
+        if canon is not None:
+            current_sec = canon
+            if canon not in sections:
+                sections[canon] = []
+                section_order.append(canon)
+            continue
+        if current_sec is None:
+            header_lines.append(stripped)
+        else:
+            sections[current_sec].append(raw)
+
+    # Header block: name, email, location, links (ignore phone numbers)
+    raw_name = ""
+    for ln in header_lines:
+        if not _EMAIL_RE.search(ln) and not _PHONE_RE.search(ln) and "|" not in ln:
+            raw_name = ln
+            break
+    if not raw_name and filename:
+        stem = Path(filename).stem
+        stem = re.sub(r"[_-]+", " ", re.sub(r"(?:_?CV|_?Resume)$", "", stem, flags=re.IGNORECASE))
+        raw_name = stem.strip()
+    name = normalize_candidate_name(raw_name, pdf_author=pdf_author)
+
+    header_blob = "\n".join(header_lines)
+    all_links = [_normalize_external_url(u) for u in (pdf_links or []) if u]
+    email = ""
+    m_email = _EMAIL_RE.search(header_blob)
+    if m_email:
+        email = m_email.group(0)
+    else:
+        for u in all_links:
+            if u.lower().startswith("mailto:"):
+                email = u[7:].strip()
+                break
+
+    location = ""
+    for ln in header_lines:
+        if "|" in ln or _EMAIL_RE.search(ln) or _PHONE_RE.search(ln):
+            for part in [p.strip() for p in ln.split("|")]:
+                low = part.lower()
+                if not part or "@" in part or _PHONE_RE.search(part):
+                    continue
+                if low in {"linkedin", "github", "portfolio", "website", "blog"} or low.startswith("http"):
+                    continue
+                location = part
+                break
+            if location:
+                break
+
+    links: dict[str, str] = {}
+    for candidate in [*all_links, *[_normalize_external_url(u) for u in _URL_RE.findall(header_blob)]]:
+        if candidate.lower().startswith("mailto:") or not _is_safe_https_url(candidate):
+            continue
+        if _LINKEDIN_PROFILE_RE.match(candidate) and "linkedin" not in links:
+            links["linkedin"] = candidate
+        elif _GITHUB_ROOT_RE.match(candidate) and "github" not in links:
+            links["github"] = candidate
+        elif (
+            "github.com/" not in candidate.lower()
+            and "linkedin.com/" not in candidate.lower()
+            and "datacamp.com/certificate/" not in candidate.lower()
+            and "portfolio" not in links
+        ):
+            links["portfolio"] = candidate
+
+    # Summary
+    candidate_summary = ""
+    if "summary" in sections:
+        candidate_summary = _join_wrapped_lines(sections["summary"])
+
+    # Skills
+    skill_groups: dict[str, list[str]] = {}
+    skills: list[str] = []
+    seen_skills: set[str] = set()
+    if "skills" in sections:
+        merged_skill_lines: list[str] = []
+        for raw in sections["skills"]:
+            line = " ".join(raw.split()).strip()
+            if not line:
+                continue
+            if ":" in line:
+                merged_skill_lines.append(line)
+            elif merged_skill_lines:
+                merged_skill_lines[-1] = f"{merged_skill_lines[-1]} {line}".strip()
+            else:
+                merged_skill_lines.append(line)
+
+        for line in merged_skill_lines:
+            if ":" in line:
+                group_name, items_raw = [p.strip() for p in line.split(":", 1)]
+                items = [i.strip() for i in items_raw.split(",") if i.strip()]
+                if group_name and items:
+                    skill_groups[group_name] = items
+            else:
+                items = [i.strip() for i in line.split(",") if i.strip()]
+            for item in items:
+                low = item.lower()
+                if low not in seen_skills:
+                    seen_skills.add(low)
+                    skills.append(item)
+
+    # Experience
+    experience: list[dict[str, Any]] = []
+    if "experience" in sections:
+        exp_blocks: list[list[str]] = []
+        for raw in sections["experience"]:
+            line = " ".join(raw.split()).strip()
+            if not line:
+                continue
+            if _PERIOD_RE.search(line) and not _BULLET_PREFIX_RE.match(line):
+                exp_blocks.append([line])
+            elif exp_blocks:
+                exp_blocks[-1].append(line)
+        for block in exp_blocks:
+            head = block[0]
+            m_per = _PERIOD_RE.search(head)
+            period = " ".join(m_per.group(1).split()) if m_per else ""
+            left = head[: m_per.start()].strip() if m_per else head
+            role, company = _split_role_and_company(left)
+            intro, highlights = _parse_bullets_and_intro(block[1:])
+            scope = " ".join(intro).strip()
+            if role and company:
+                experience.append(
+                    {
+                        "role": role,
+                        "company": company,
+                        "period": period,
+                        "scope": scope,
+                        "highlights": highlights,
+                    }
+                )
+
+    # Projects
+    projects: list[dict[str, Any]] = []
+    if "projects" in sections:
+        proj_blocks: list[list[str]] = []
+        saw_blank = False
+        for raw in sections["projects"]:
+            line = " ".join(raw.split()).strip()
+            if not line:
+                saw_blank = True
+                continue
+            is_bullet = bool(_BULLET_PREFIX_RE.match(line))
+            is_stack = bool(_STACK_PREFIX_RE.match(line))
+            if not is_bullet and not is_stack:
+                if not proj_blocks:
+                    proj_blocks.append([line])
+                else:
+                    prev = proj_blocks[-1][-1].rstrip()
+                    prev_is_stack = bool(_STACK_PREFIX_RE.match(prev))
+                    if prev_is_stack:
+                        if line[0].islower() or prev.endswith(","):
+                            proj_blocks[-1][-1] = f"{prev} {line}".strip()
+                        else:
+                            proj_blocks.append([line])
+                    else:
+                        prev_ended_sentence = prev.endswith((".", "!", "?"))
+                        if "|" in line or (saw_blank and (prev_ended_sentence or len(proj_blocks[-1]) >= 2)) or (
+                            prev_ended_sentence and line[0].isupper()
+                        ):
+                            proj_blocks.append([line])
+                        else:
+                            proj_blocks[-1].append(line)
+            elif proj_blocks:
+                proj_blocks[-1].append(line)
+            saw_blank = False
+
+        for block in proj_blocks:
+            title_raw = block[0]
+            clean_title = re.sub(
+                r"\s*\|\s*(?:GitHub|Streamlit(?:\s+App)?|Demo|Live\s+App).*$",
+                "",
+                title_raw,
+                flags=re.IGNORECASE,
+            ).strip()
+            stack = ""
+            body_lines: list[str] = []
+            for ln in block[1:]:
+                m_stack = _STACK_PREFIX_RE.match(ln)
+                if m_stack and not stack:
+                    stack = m_stack.group(1).strip()
+                else:
+                    body_lines.append(ln)
+            intro, highlights = _parse_bullets_and_intro(body_lines)
+            if intro and not highlights:
+                highlights = intro
+            title_tokens = [
+                t for t in re.findall(r"[a-z0-9]+", clean_title.lower()) if len(t) >= 4
+            ]
+            matched_links = [
+                u
+                for u in all_links
+                if any(tok in u.lower() for tok in title_tokens)
+                and not _LINKEDIN_PROFILE_RE.match(u)
+                and not _GITHUB_ROOT_RE.match(u)
+            ]
+            if clean_title:
+                projects.append(
+                    {
+                        "name": clean_title,
+                        "summary": highlights[0] if highlights else "",
+                        "stack": stack,
+                        "highlights": highlights,
+                        "links": matched_links,
+                    }
+                )
+
+    # Leadership
+    leadership: list[dict[str, Any]] = []
+    if "leadership" in sections:
+        lead_blocks: list[list[str]] = []
+        for raw in sections["leadership"]:
+            line = " ".join(raw.split()).strip()
+            if not line:
+                continue
+            if _PERIOD_RE.search(line) and not _BULLET_PREFIX_RE.match(line):
+                lead_blocks.append([line])
+            elif lead_blocks:
+                lead_blocks[-1].append(line)
+        for block in lead_blocks:
+            head = block[0]
+            m_per = _PERIOD_RE.search(head)
+            period = " ".join(m_per.group(1).split()) if m_per else ""
+            left = head[: m_per.start()].strip().rstrip("|").strip() if m_per else head
+            parts = [p.strip() for p in re.split(r"\s*[—–]\s*|\s*\|\s*", left) if p.strip()]
+            role = parts[0] if parts else left
+            org = " - ".join(parts[1:]) if len(parts) > 1 else ""
+            _, highlights = _parse_bullets_and_intro(block[1:])
+            if role:
+                leadership.append(
+                    {
+                        "role": role,
+                        "organization": org,
+                        "period": period,
+                        "highlights": highlights,
+                    }
+                )
+
+    # Education
+    education: list[dict[str, Any]] = []
+    if "education" in sections:
+        edu_blocks: list[list[str]] = []
+        for raw in sections["education"]:
+            line = " ".join(raw.split()).strip()
+            if not line:
+                continue
+            if "|" in line and (_EDU_INST_RE.search(line) or _EDU_DEGREE_RE.search(line)) and "gpa:" not in line.lower():
+                edu_blocks.append([line])
+            elif edu_blocks:
+                edu_blocks[-1].append(line)
+        for block in edu_blocks:
+            parts = [p.strip() for p in block[0].split("|", 1)]
+            inst, deg = parts[0], (parts[1] if len(parts) > 1 else "")
+            if _EDU_DEGREE_RE.search(inst) and not _EDU_DEGREE_RE.search(deg):
+                deg, inst = inst, deg
+            extra = " | ".join(block[1:]).strip()
+            status = extra if extra.lower() in {"in view", "in progress", "completed"} else ""
+            details = "" if status == extra else extra
+            if deg:
+                education.append(
+                    {
+                        "degree": deg,
+                        "institution": inst,
+                        "status": status,
+                        "details": details,
+                    }
+                )
+
+    # Certifications
+    certifications: list[str] = []
+    if "certifications" in sections:
+        intro_c, bullets_c = _parse_bullets_and_intro(sections["certifications"])
+        certifications = bullets_c or intro_c
+
+    return {
+        "name": name,
+        "email": email,
+        "location": location,
+        "candidate_summary": candidate_summary,
+        "skill_groups": skill_groups,
+        "skills": skills,
+        "experience": experience,
+        "projects": projects,
+        "leadership": leadership,
+        "education": education,
+        "certifications": certifications,
+        "links": links,
+        "section_order": section_order,
+    }
 
 
 async def _scan_channel_for_profile(
@@ -106,9 +572,11 @@ async def fetch_latest_profile_message(
     return msg
 
 
-async def _fetch_attachment_text(msg: dict[str, Any], client: httpx.AsyncClient) -> str:
+async def _fetch_attachment_bundle(msg: dict[str, Any], client: httpx.AsyncClient) -> dict[str, Any]:
+    """Fetch first supported CV attachment and return extracted text, PDF author, links, and filename."""
     for att in msg.get("attachments") or []:
-        filename = str(att.get("filename") or "").lower()
+        raw_filename = str(att.get("filename") or "")
+        filename = raw_filename.lower()
         url = str(att.get("url") or "")
         size = int(att.get("size") or 0)
         parsed = urlparse(url)
@@ -124,9 +592,19 @@ async def _fetch_attachment_text(msg: dict[str, Any], client: httpx.AsyncClient)
         if len(resp.content) > MAX_ATTACHMENT_BYTES:
             continue
         if filename.endswith(".pdf"):
-            return extract_pdf_text(resp.content)
-        return resp.content.decode("utf-8", errors="replace")[:12000]
-    return ""
+            bundle = extract_pdf_bundle(resp.content)
+            return {**bundle, "filename": raw_filename}
+        return {
+            "text": resp.content.decode("utf-8", errors="replace")[:16000],
+            "author": "",
+            "links": [],
+            "filename": raw_filename,
+        }
+    return {"text": "", "author": "", "links": [], "filename": ""}
+
+
+async def _fetch_attachment_text(msg: dict[str, Any], client: httpx.AsyncClient) -> str:
+    return str((await _fetch_attachment_bundle(msg, client)).get("text") or "")
 
 
 async def fetch_github_summary(github_url: str, client: httpx.AsyncClient) -> str:
@@ -158,7 +636,7 @@ async def fetch_github_summary(github_url: str, client: httpx.AsyncClient) -> st
 
 
 async def fetch_portfolio_text(portfolio_url: str, client: httpx.AsyncClient) -> str:
-    """Fetch and strip HTML from an HTTPS portfolio website."""
+    """Fetch and strip HTML and template placeholders from an HTTPS portfolio website."""
     if not _is_safe_https_url(portfolio_url):
         return ""
     resp = await client.get(portfolio_url, follow_redirects=True, timeout=15.0)
@@ -167,7 +645,8 @@ async def fetch_portfolio_text(portfolio_url: str, client: httpx.AsyncClient) ->
         return ""
     cleaned = _STRIP_SCRIPT_STYLE_RE.sub(" ", resp.text)
     cleaned = _HTML_TAG_RE.sub(" ", cleaned)
-    return " ".join(html.unescape(cleaned).split())[:6000]
+    cleaned = _REPLACE_PLACEHOLDER_RE.sub(" ", html.unescape(cleaned))
+    return " ".join(cleaned.split())[:6000]
 
 
 def save_versioned_profile(
@@ -208,11 +687,13 @@ def _build_profile_messages(
     system = (
         "Compare the candidate's existing profile.json against their resume, GitHub repos, and portfolio site. "
         "Return strict JSON matching ProfileUpdateDraft.\n"
-        "- Extract name, email, phone, and location if explicitly shown in the resume or existing profile (else empty string).\n"
-        "- Preserve existing verified details if still accurate, and add real skills, experience, projects, education, "
-        "and suggested positioning tiers found in the new materials.\n"
+        "- Extract name, email, and location explicitly shown in the resume or existing profile (never leave name blank if shown). Leave phone empty; never store phone numbers.\n"
+        "- Populate skill_groups (category -> list of skills), experience (with role, company, period, scope, highlights), "
+        "projects (with name, summary, stack, highlights), leadership, education (with degree, institution, status, details), "
+        "and certifications faithfully without dropping or merging entries.\n"
+        "- Do NOT include skill category labels as items in the flat skills list.\n"
         "- Zero-fabrication rule: ONLY create claims with exact metrics/numbers that appear verbatim in the resume, "
-        "GitHub summary, portfolio text, or existing profile. Never invent percentages, years, or counts.\n"
+        "GitHub summary, portfolio text, or existing profile. Never invent percentages, years, or counts. Ignore any [REPLACE: ...] placeholders.\n"
         "- Keep claim IDs concise and snake_case (e.g. work_telemetry_01, proj_iot_01).\n"
         "- In diff_notes, list short plain-English bullets summarizing what changed vs the existing profile."
     )
@@ -223,6 +704,55 @@ def _build_profile_messages(
         f"Portfolio website text:\n{portfolio_text or '(none provided)'}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def _merge_claims_with_parsed_cv(
+    draft_claims: list[dict[str, Any]],
+    parsed_cv: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Filter placeholder claims and ensure every parsed CV highlight has a grounded claim entry."""
+    cleaned: list[dict[str, Any]] = []
+    seen_texts: set[str] = set()
+    used_ids: set[str] = set()
+
+    for c in draft_claims:
+        text = " ".join(str(c.get("text") or "").split()).strip()
+        cid = str(c.get("id") or "").strip()
+        if not text or not cid or _REPLACE_PLACEHOLDER_RE.search(text):
+            continue
+        norm = text.lower()
+        if norm in seen_texts:
+            continue
+        seen_texts.add(norm)
+        used_ids.add(cid)
+        cleaned.append({"id": cid, "category": str(c.get("category") or "general"), "text": text})
+
+    def _add_claim(prefix: str, category: str, text: str) -> None:
+        norm_text = " ".join((text or "").split()).strip()
+        if not norm_text or _REPLACE_PLACEHOLDER_RE.search(norm_text):
+            return
+        low = norm_text.lower()
+        if any(low == s or low in s or s in low for s in seen_texts):
+            return
+        idx = 1
+        while f"{prefix}_{idx:02d}" in used_ids:
+            idx += 1
+        cid = f"{prefix}_{idx:02d}"
+        used_ids.add(cid)
+        seen_texts.add(low)
+        cleaned.append({"id": cid, "category": category, "text": norm_text})
+
+    for exp in parsed_cv.get("experience") or []:
+        slug = re.sub(r"[^a-z0-9]+", "_", str(exp.get("company") or "work").lower()).strip("_")[:16] or "work"
+        for h in exp.get("highlights") or []:
+            _add_claim(f"work_{slug}", "work_experience", str(h))
+
+    for proj in parsed_cv.get("projects") or []:
+        slug = re.sub(r"[^a-z0-9]+", "_", str(proj.get("name") or "proj").lower()).strip("_")[:16] or "proj"
+        for h in proj.get("highlights") or []:
+            _add_claim(f"proj_{slug}", "project", str(h))
+
+    return cleaned
 
 
 async def sync_profile_from_discord(
@@ -302,10 +832,24 @@ async def sync_profile_from_discord(
 
         msg_github, msg_portfolio = parse_profile_urls(msg.get("content") or "")
         existing_links = old_profile.get("links") or {}
-        github_url = msg_github or existing_links.get("github")
-        portfolio_url = msg_portfolio or existing_links.get("portfolio")
 
-        resume_text = await _fetch_attachment_text(msg, http)
+        attachment_bundle = await _fetch_attachment_bundle(msg, http)
+        resume_text = str(attachment_bundle.get("text") or "")
+        parsed_cv = (
+            parse_resume_structure(
+                resume_text,
+                pdf_links=list(attachment_bundle.get("links") or []),
+                pdf_author=str(attachment_bundle.get("author") or ""),
+                filename=str(attachment_bundle.get("filename") or ""),
+            )
+            if resume_text
+            else {}
+        )
+
+        cv_links = parsed_cv.get("links") or {}
+        github_url = msg_github or cv_links.get("github") or existing_links.get("github")
+        portfolio_url = msg_portfolio or existing_links.get("portfolio") or cv_links.get("portfolio")
+
         github_summary = ""
         if github_url:
             try:
@@ -339,7 +883,7 @@ async def sync_profile_from_discord(
                 messages=_build_profile_messages(old_profile, resume_text, github_summary, portfolio_text),
                 schema=ProfileUpdateDraft,
                 temperature=0.0,
-                max_tokens=3072,
+                max_tokens=4096,
                 extra_body=extra_body,
             )
             draft = ProfileUpdateDraft.model_validate_json(raw)
@@ -347,34 +891,111 @@ async def sync_profile_from_discord(
             if owns_llm:
                 await llm.aclose()
 
-        old_skills = {s.lower() for s in old_profile.get("skills", [])}
-        added_skills = [s for s in draft.skills if s.lower() not in old_skills]
-
         new_profile = dict(old_profile)
-        for contact_key in ("name", "email", "phone", "location"):
-            val = str(getattr(draft, contact_key, "") or "").strip()
+        new_profile.pop("phone", None)
+        for contact_key in ("name", "email", "location"):
+            parsed_val = str(parsed_cv.get(contact_key) or "").strip()
+            draft_val = str(getattr(draft, contact_key, "") or "").strip()
+            old_val = str(old_profile.get(contact_key) or "").strip()
+            val = parsed_val or draft_val or old_val
+            if contact_key == "name" and val:
+                val = normalize_candidate_name(val, pdf_author=str(attachment_bundle.get("author") or ""))
             if val:
                 new_profile[contact_key] = val
+
+        clean_summary = str(parsed_cv.get("candidate_summary") or draft.candidate_summary or "").strip()
+
+        merged_skill_groups = (
+            parsed_cv.get("skill_groups")
+            or draft.skill_groups
+            or old_profile.get("skill_groups")
+            or {}
+        )
+        category_headings_lower = {str(k).strip().lower() for k in merged_skill_groups} | _SKILL_CATEGORY_HEADINGS
+        parsed_skills = list(parsed_cv.get("skills") or [])
+        if parsed_skills:
+            merged_skills = list(parsed_skills)
+            seen_sk = {s.lower() for s in merged_skills}
+            for s in draft.skills:
+                s_clean = str(s).strip()
+                if s_clean and s_clean.lower() not in seen_sk and s_clean.lower() not in category_headings_lower:
+                    seen_sk.add(s_clean.lower())
+                    merged_skills.append(s_clean)
+        else:
+            merged_skills = [
+                str(s).strip()
+                for s in draft.skills
+                if str(s).strip() and str(s).strip().lower() not in category_headings_lower
+            ] or list(draft.skills)
+
+        old_skills = {s.lower() for s in old_profile.get("skills", [])}
+        added_skills = [s for s in merged_skills if s.lower() not in old_skills]
+
+        merged_experience = (
+            parsed_cv.get("experience")
+            or [e.model_dump() for e in draft.experience]
+            or old_profile.get("experience")
+            or []
+        )
+        merged_projects = (
+            parsed_cv.get("projects")
+            or [p.model_dump() for p in draft.projects]
+            or old_profile.get("projects")
+            or []
+        )
+        merged_leadership = (
+            parsed_cv.get("leadership")
+            or [l.model_dump() for l in draft.leadership]
+            or old_profile.get("leadership")
+            or []
+        )
+        merged_education = (
+            parsed_cv.get("education")
+            or [ed.model_dump() for ed in draft.education]
+            or old_profile.get("education")
+            or []
+        )
+        merged_certifications = (
+            parsed_cv.get("certifications")
+            or list(draft.certifications)
+            or old_profile.get("certifications")
+            or []
+        )
+        merged_claims = _merge_claims_with_parsed_cv(
+            [c.model_dump() for c in draft.claims],
+            parsed_cv,
+        )
+        if not merged_claims:
+            merged_claims = [c.model_dump() for c in draft.claims]
+
+        merged_links = {
+            k: v
+            for k, v in {
+                **existing_links,
+                **cv_links,
+                **({"github": github_url} if github_url else {}),
+                **({"portfolio": portfolio_url} if portfolio_url else {}),
+            }.items()
+            if v
+        }
+
         new_profile.update(
             {
-                "candidate_summary": draft.candidate_summary.strip(),
-                "skills": draft.skills,
-                "experience": [e.model_dump() for e in draft.experience],
-                "projects": [p.model_dump() for p in draft.projects],
-                "education": [ed.model_dump() for ed in draft.education],
-                "claims": [c.model_dump() for c in draft.claims],
-                "links": {
-                    k: v
-                    for k, v in {
-                        "github": github_url,
-                        "portfolio": portfolio_url,
-                        "linkedin": existing_links.get("linkedin"),
-                    }.items()
-                    if v
-                },
+                "candidate_summary": clean_summary,
+                "skills": merged_skills,
+                "skill_groups": merged_skill_groups,
+                "experience": merged_experience,
+                "projects": merged_projects,
+                "leadership": merged_leadership,
+                "education": merged_education,
+                "certifications": merged_certifications,
+                "claims": merged_claims,
+                "links": merged_links,
                 "last_synced_discord_msg_id": msg_id,
             }
         )
+        if parsed_cv.get("section_order"):
+            new_profile["cv_section_order"] = parsed_cv["section_order"]
         if draft.suggested_tiers:
             new_profile["positioning_tiers"] = [t.model_dump() for t in draft.suggested_tiers]
 
@@ -390,9 +1011,13 @@ async def sync_profile_from_discord(
             for role in tier.get("target_roles", [])[:2]
         ]
         summary_lines = [
-            f"[job-radar] profile updated: v{old_ver} -> v{new_ver}",
-            f"Skills: {len(draft.skills)} total (+{len(added_skills)} new: {', '.join(added_skills[:8]) or 'none'})",
-            f"Claims: {len(draft.claims)} | Projects: {len(draft.projects)} | Experience: {len(draft.experience)}",
+            f"[job-radar] profile updated: v{old_ver} -> v{new_ver} ({new_profile.get('name') or 'Candidate'})",
+            f"Skills: {len(merged_skills)} total (+{len(added_skills)} new: {', '.join(added_skills[:8]) or 'none'})",
+            (
+                f"Claims: {len(merged_claims)} | Experience: {len(merged_experience)} | "
+                f"Projects: {len(merged_projects)} | Leadership: {len(merged_leadership)} | "
+                f"Certifications: {len(merged_certifications)}"
+            ),
             f"Top suggested roles: {', '.join(suggested_roles) or 'unchanged'}",
         ]
         if draft.diff_notes:
@@ -412,7 +1037,7 @@ async def sync_profile_from_discord(
             "old_version": old_ver,
             "profile_version": new_ver,
             "added_skills": added_skills,
-            "claims_count": len(draft.claims),
+            "claims_count": len(merged_claims),
             "msg_id": msg_id,
             "summary_text": summary_text,
         }

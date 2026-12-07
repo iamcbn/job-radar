@@ -3,18 +3,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
 
 from pydantic import ValidationError
 
+from services.job_agent.filters.rules import _clean_text
 from services.job_agent.grounding import (
     check_outreach_grounding,
     extract_profile_claims,
     filter_grounded_bullets,
 )
 from services.job_agent.schemas import (
+    CoverLetterDraft,
     FitExtraction,
     GroundedBullet,
     TailoredApplication,
@@ -271,3 +274,227 @@ async def tailor_winners_batch(
             *(tailor_job_with_grounding(job, profile, fit, client, model) for job, fit in items)
         )
     )
+
+
+def _select_matching_skills(skills: list[str], job_text: str, limit: int = 6) -> list[str]:
+    haystack = (job_text or "").lower()
+    tokens = set(re.findall(r"[a-z0-9+#.-]+", haystack))
+    matched: list[str] = []
+    other: list[str] = []
+    for raw in skills:
+        skill = str(raw).strip()
+        if not skill:
+            continue
+        parts = [p.strip().lower() for p in re.split(r"[/,()]+", skill) if p.strip()]
+        is_hit = any((part in haystack if len(part) >= 3 else part in tokens) for part in parts)
+        (matched if is_hit else other).append(skill)
+    return (matched + other)[:limit]
+
+
+def fallback_cover_letter(
+    job: Mapping[str, Any],
+    profile: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build a 100%-grounded 3-paragraph cover letter from profile experience, projects, and JD."""
+    title = str(job.get("title") or "this role").strip()
+    company = str(job.get("company") or "your team").strip()
+    desc = _clean_text(str(job.get("description") or ""))
+    job_text = f"{title}\n{company}\n{desc}"
+    job_tokens = {t for t in re.findall(r"[a-z0-9+#.-]+", job_text.lower()) if len(t) >= 3}
+
+    matched_skills = _select_matching_skills([str(s) for s in (profile.get("skills") or [])], job_text, limit=6)
+    skills_phrase = ", ".join(matched_skills)
+
+    bullets = fallback_grounded_bullets(dict(job), dict(profile), limit=3)
+    cited_ids = list(dict.fromkeys(cid for b in bullets for cid in b.source_claim_ids))
+
+    experience = list(profile.get("experience") or [])
+    exp_line = ""
+    if experience:
+        def _exp_score(exp: Mapping[str, Any]) -> int:
+            blob = f"{exp.get('role', '')} {exp.get('company', '')} {' '.join(exp.get('highlights') or [])}".lower()
+            return len(job_tokens & set(re.findall(r"[a-z0-9+#.-]+", blob)))
+
+        best_exp = max(experience, key=_exp_score)
+        exp_role = str(best_exp.get("role") or "").strip()
+        exp_co = str(best_exp.get("company") or "").strip()
+        exp_highlights = [str(h).strip() for h in (best_exp.get("highlights") or []) if str(h).strip()]
+        top_h = ""
+        if exp_highlights:
+            top_h = max(
+                exp_highlights,
+                key=lambda h: len(job_tokens & set(re.findall(r"[a-z0-9+#.-]+", h.lower()))),
+            )
+        role_ctx = " at ".join(p for p in (exp_role, exp_co) if p)
+        if role_ctx and top_h:
+            exp_line = f"In my work as {role_ctx}, I {top_h[0].lower() + top_h[1:]}" if len(top_h) > 1 else top_h
+        elif top_h:
+            exp_line = top_h
+    if not exp_line and bullets:
+        exp_line = bullets[0].text
+
+    projects = list(profile.get("projects") or [])
+    proj_line = ""
+    if projects:
+        def _proj_score(proj: Mapping[str, Any]) -> int:
+            blob = (
+                f"{proj.get('name', '')} {proj.get('stack', '')} "
+                f"{proj.get('summary', '')} {' '.join(proj.get('highlights') or [])}"
+            ).lower()
+            return len(job_tokens & set(re.findall(r"[a-z0-9+#.-]+", blob)))
+
+        best_proj = max(projects, key=_proj_score)
+        p_name = str(best_proj.get("name") or "").strip()
+        p_highlights = [str(h).strip() for h in (best_proj.get("highlights") or []) if str(h).strip()]
+        p_detail = p_highlights[0] if p_highlights else str(best_proj.get("summary") or "").strip()
+        if p_name and p_detail:
+            proj_line = f"Additionally, on {p_name}, I {p_detail[0].lower() + p_detail[1:]}" if len(p_detail) > 1 else f"Additionally, on {p_name}: {p_detail}"
+        elif p_detail:
+            proj_line = p_detail
+    if not proj_line and len(bullets) > 1:
+        proj_line = bullets[1].text
+
+    display_loc = str(profile.get("display_location") or profile.get("location") or "").strip()
+    p1 = (
+        f"I am writing to express my interest in the {title} position at {company}. "
+        + (
+            f"With hands-on experience across {skills_phrase}, my background aligns closely with the technical requirements of this role."
+            if skills_phrase
+            else "My background in applied data science and machine learning systems aligns closely with the requirements of this role."
+        )
+    )
+    p2_parts = [_clean_claim_id_leaks(x).rstrip(".") + "." for x in (exp_line, proj_line) if x and x.strip()]
+    p2 = " ".join(p2_parts) if p2_parts else _clean_claim_id_leaks(
+        str(profile.get("candidate_summary") or "I bring hands-on experience delivering production data and ML workflows.")
+    )
+    loc_intro = f"Based in {display_loc}, I " if display_loc else "I "
+    p3 = (
+        f"{loc_intro}would welcome the opportunity to contribute to {company} "
+        f"in the {title} role and discuss how my experience can support your goals."
+    )
+
+    return {
+        "greeting": f"Dear {company} Hiring Team," if company else "Dear Hiring Team,",
+        "paragraphs": [_clean_claim_id_leaks(p) for p in (p1, p2, p3) if _clean_claim_id_leaks(p)],
+        "closing": "Sincerely,",
+        "source_claim_ids": cited_ids,
+        "grounding_failed": False,
+    }
+
+
+async def generate_cover_letter_with_grounding(
+    job: Mapping[str, Any],
+    profile: Mapping[str, Any],
+    *,
+    llm_client: PrivateLLMClient | None = None,
+    model: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Generate a tailored, claim-grounded cover letter from CV/profile and JD with deterministic fallback."""
+    src_env = env if env is not None else os.environ
+    llm_url = (src_env.get("PRIVATE_LLM_URL") or src_env.get("OPENAI_BASE_URL") or "").strip()
+    llm_key = (src_env.get("PRIVATE_LLM_API_KEY") or src_env.get("OPENAI_API_KEY") or "").strip()
+    claims_map = extract_profile_claims(dict(profile))
+    if not claims_map or (llm_client is None and (not llm_url or not llm_key)):
+        return fallback_cover_letter(job, profile)
+
+    resolved_model = (
+        model or src_env.get("PRIVATE_LLM_MODEL") or src_env.get("OPENAI_MODEL") or "Qwen/Qwen2.5-14B-Instruct-AWQ"
+    ).strip()
+    company = str(job.get("company") or "").strip()
+    title = str(job.get("title") or "").strip()
+    location = str(job.get("location") or "").strip()
+    display_loc = str(profile.get("display_location") or profile.get("location") or "").strip()
+    clean_desc = _clean_text(str(job.get("description") or ""))[:3500]
+    claims_list = [{"id": cid, "text": text} for cid, text in claims_map.items()]
+    allowed_ctx = f"{company} {title} {display_loc} {clean_desc[:1000]}"
+
+    profile_ctx = {
+        "display_location": display_loc,
+        "candidate_summary": _clean_claim_id_leaks(str(profile.get("candidate_summary") or "")),
+        "skills": list(profile.get("skills") or [])[:25],
+        "experience": list(profile.get("experience") or [])[:4],
+        "projects": list(profile.get("projects") or [])[:4],
+        "education": list(profile.get("education") or [])[:3],
+    }
+
+    system = (
+        "Write a tailored, professional cover letter in strict JSON matching CoverLetterDraft.\n"
+        "- Ground the letter strictly in the candidate's CV/profile experience, projects, skills, and the job description.\n"
+        "- Write 3 concise, high-signal paragraphs (~220-320 words total):\n"
+        "  1. Why this specific role/company and how the candidate's core background fits the JD.\n"
+        "  2. Concrete, relevant experience & project evidence mapped directly to the JD's requirements.\n"
+        "  3. Work readiness (referencing display_location if provided) and polite call to action.\n"
+        "- STRICT ZERO-FABRICATION NUMBER RULE: NEVER write any digit, number, or percentage (0-9, %) "
+        "unless that exact token appears verbatim in Verified candidate claims, display_location, or the job description/title/company.\n"
+        "- Cite all claim IDs used in source_claim_ids.\n"
+        "- NEVER include claim IDs, the phrase 'claim_id', or phone numbers anywhere in the letter."
+    )
+
+    owns_llm = llm_client is None
+    client = llm_client or PrivateLLMClient(base_url=llm_url, api_key=llm_key, max_concurrency=2)
+    retry_feedback: str | None = None
+    try:
+        for attempt in range(2):
+            user_parts = [
+                f"Company: {company}",
+                f"Target Role: {title}",
+                f"Job Location: {location}",
+                f"Job Description:\n{clean_desc}",
+                f"Candidate Profile:\n{json.dumps(profile_ctx, ensure_ascii=False)}",
+                f"Verified candidate claims (ONLY source of metrics/facts):\n{json.dumps(claims_list, ensure_ascii=False)}",
+            ]
+            if retry_feedback:
+                user_parts.append(
+                    "PREVIOUS DRAFT FAILED VALIDATION. Fix these exact issues and keep every number verbatim "
+                    f"from verified claims or JD:\n{retry_feedback}"
+                )
+            try:
+                raw = await client.complete_json(
+                    model=resolved_model,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": "\n\n".join(user_parts)},
+                    ],
+                    schema=CoverLetterDraft,
+                    temperature=0.2,
+                    max_tokens=1100,
+                    extra_body=_extra_body_for(resolved_model),
+                )
+                draft = CoverLetterDraft.model_validate_json(raw)
+            except (ValidationError, ValueError, Exception) as exc:
+                logger.warning("CoverLetter attempt %d failed for %s: %s", attempt + 1, company, exc)
+                if attempt == 0:
+                    retry_feedback = f"Previous response was invalid ({type(exc).__name__}). Return strict valid JSON."
+                    continue
+                break
+
+            paragraphs = [_clean_claim_id_leaks(p) for p in draft.paragraphs if _clean_claim_id_leaks(p)]
+            joined = "\n\n".join(paragraphs)
+            violations = check_outreach_grounding(
+                joined,
+                draft.source_claim_ids,
+                dict(profile),
+                allowed_context_text=allowed_ctx,
+            )
+            if len(paragraphs) < 2:
+                violations.append({"type": "too_short", "detail": "Provide 2-4 non-empty paragraphs."})
+
+            if not violations:
+                return {
+                    "greeting": _clean_claim_id_leaks(draft.greeting) or "Dear Hiring Team,",
+                    "paragraphs": paragraphs,
+                    "closing": _clean_claim_id_leaks(draft.closing) or "Sincerely,",
+                    "source_claim_ids": list(draft.source_claim_ids),
+                    "grounding_failed": False,
+                }
+
+            if attempt == 0:
+                retry_feedback = "; ".join(v["detail"] for v in violations[:6])
+    finally:
+        if owns_llm:
+            await client.aclose()
+
+    fb = fallback_cover_letter(job, profile)
+    fb["grounding_failed"] = True
+    return fb

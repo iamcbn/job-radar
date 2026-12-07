@@ -82,6 +82,7 @@ def test_mcp_protocol_handshake_tools_and_resources(tmp_path: Path):
         "save_job_evaluation",
         "verify_grounding",
         "generate_cv_pdf",
+        "generate_cover_letter_pdf",
         "export_jobs_pdf",
         "update_application_status",
         "check_outreach_reminders",
@@ -296,7 +297,7 @@ def test_mcp_end_to_end_host_llm_workflow(tmp_path: Path):
     assert save_out["grounding_passed"] is True
     assert save_out["route"] == "Apply (Path A)"
 
-    # 6. generate_cv_pdf & export_jobs_pdf
+    # 6. generate_cv_pdf, generate_cover_letter_pdf & export_jobs_pdf
     r_cv = asyncio.run(
         srv.handle_message(
             {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "generate_cv_pdf", "arguments": {"job_id": jid}}}
@@ -304,6 +305,28 @@ def test_mcp_end_to_end_host_llm_workflow(tmp_path: Path):
     )
     cv_path = Path(r_cv["result"]["structuredContent"]["output_path"])
     assert cv_path.is_file() and cv_path.read_bytes().startswith(b"%PDF-1.4")
+    assert "Alex_Rivera_" in cv_path.name
+
+    r_cl = asyncio.run(
+        srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 170,
+                "method": "tools/call",
+                "params": {"name": "generate_cover_letter_pdf", "arguments": {"job_id": jid}},
+            }
+        )
+    )
+    cl_sc = r_cl["result"]["structuredContent"]
+    assert cl_sc["ok"] is True
+    cl_path = Path(cl_sc["output_path"])
+    assert cl_path.is_file() and cl_path.read_bytes().startswith(b"%PDF-1.4")
+    assert cl_path.name.startswith("Alex_Rivera_Cover_Letter_")
+    import io
+    from pypdf import PdfReader
+    cl_reader = PdfReader(io.BytesIO(cl_path.read_bytes()))
+    assert cl_reader.metadata["/Title"] == "Alex Rivera - Cover Letter - Junior Data Scientist - TelemetryAI"
+    assert cl_reader.metadata["/Author"] == "Alex Rivera"
 
     r_exp = asyncio.run(
         srv.handle_message(
@@ -363,7 +386,7 @@ def test_mcp_zero_config_tools_resume_profile_watchlist_sources(tmp_path: Path):
 
     # 1. extract_resume_file on .txt and generated .pdf
     txt_cv = tmp_path / "resume.txt"
-    txt_cv.write_text("Jordan Lee\nBuilt Python ML pipelines with 95% uptime.", encoding="utf-8")
+    txt_cv.write_text("Jordan Lee\nToronto, Canada | +1-555-010-9999 | jordan@example.com\nBuilt Python ML pipelines with 95% uptime.", encoding="utf-8")
     r_txt = asyncio.run(
         srv.handle_message(
             {
@@ -376,6 +399,8 @@ def test_mcp_zero_config_tools_resume_profile_watchlist_sources(tmp_path: Path):
     )
     assert r_txt["result"]["structuredContent"]["ok"] is True
     assert "95% uptime" in r_txt["result"]["structuredContent"]["resume_text"]
+    assert "phone" not in r_txt["result"]["structuredContent"]["parsed_cv"]
+    assert r_txt["result"]["structuredContent"]["parsed_cv"]["name"] == "Jordan Lee"
 
     sample_prof = json.loads((ROOT / "config" / "profile.example.json").read_text(encoding="utf-8"))
     pdf_bytes = generate_tailored_cv_pdf(
@@ -410,6 +435,10 @@ def test_mcp_zero_config_tools_resume_profile_watchlist_sources(tmp_path: Path):
                         "name": "Jordan Lee",
                         "location": "Toronto, Canada",
                         "display_location": "Remote (EST)",
+                        "phone": "+1-555-010-9999",
+                        "skill_groups": {"Languages": ["Python", "SQL"]},
+                        "leadership": [{"role": "Mentor", "organization": "OpenData", "period": "2025 - Present", "highlights": ["Mentored fellows."]}],
+                        "certifications": ["Cloud ML Cert (2025)"],
                         "claims": [
                             {"id": "exp_ml_01", "category": "experience", "text": "Built Python ML pipelines with 95% uptime."}
                         ],
@@ -421,6 +450,11 @@ def test_mcp_zero_config_tools_resume_profile_watchlist_sources(tmp_path: Path):
     prof_out = r_prof["result"]["structuredContent"]
     assert prof_out["ok"] is True
     assert prof_out["profile_version"] == 2
+    saved_v2 = json.loads((tmp_path / "config" / "profile_versions" / "profile_v2.json").read_text(encoding="utf-8"))
+    assert "phone" not in saved_v2
+    assert saved_v2["skill_groups"] == {"Languages": ["Python", "SQL"]}
+    assert len(saved_v2["leadership"]) == 1
+    assert saved_v2["certifications"] == ["Cloud ML Cert (2025)"]
     assert (tmp_path / "config" / "profile_versions" / "profile_v1.json").is_file()
     assert (tmp_path / "config" / "profile_versions" / "profile_v2.json").is_file()
 
@@ -522,7 +556,7 @@ def test_mcp_stdio_subprocess_clean_json_lines(tmp_path: Path):
     parsed = [json.loads(line) for line in lines]
     assert [p["id"] for p in parsed] == [1, 2, 3, 4]
     assert parsed[0]["result"]["serverInfo"]["name"] == "job-radar-mcp"
-    assert len(parsed[1]["result"]["tools"]) == 17
+    assert len(parsed[1]["result"]["tools"]) == 18
     assert len(parsed[2]["result"]["prompts"]) == 4
     assert parsed[3]["result"]["structuredContent"]["total_jobs"] == 0
 

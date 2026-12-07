@@ -9,7 +9,16 @@
 
 A privacy-first, multi-agent career discovery, verification, and human-in-the-loop (HITL) outreach system running on scale-to-zero serverless GPUs and edge compute for **\$1.22/month** in measured GPU inference cost.
 
-> **Why the source repository is private:** The live codebase contains personal career targeting rules, compensation thresholds, curated company watchlists, and candidate telemetry. This repository publishes the full **system architecture**, **engineering trade-offs (ADRs)**, **sanitized evaluation scorecard**, and **offline synthetic demo output** as verifiable engineering proof. Live screen-share walkthroughs of the private codebase and test suite are available on request.
+> **Why the source repository is private:** The live codebase contains personal career targeting rules, compensation thresholds, curated company watchlists, and candidate telemetry. This repository publishes the full **system architecture**, **engineering trade-offs (ADRs)**, **sanitized evaluation scorecard**, **interactive web workbench**, and **30-second walkthrough demo** as verifiable engineering proof. Live screen-share walkthroughs of the private codebase and test suite are available on request.
+
+---
+
+## 30-Second Walkthrough & Interactive Web Demo
+
+![Autonomous Job Agent 30-Second Walkthrough](assets/demo.gif)
+
+* **Interactive Web Workbench:** Open [index.html](index.html) locally in any browser—or enable **GitHub Pages** (`Settings -> Pages -> Deploy from branch: main / (root)`) for a live portfolio link—to triage the synthetic Discord `#daily-digest` cards, simulate the Claim-Grounding Gate (`94%` rejection + custom bullet tester), inspect the in-memory compensation boundary, and adjust the Modal L4 GPU cost model.
+* **Full HD Walkthrough Video:** [assets/demo.mp4](assets/demo.mp4) (`1280×720`, 30s) · **Poster:** [assets/demo-poster.png](assets/demo-poster.png) · **CLI Transcript:** [docs/sample-run.md](docs/sample-run.md)
 
 ---
 
@@ -112,6 +121,9 @@ Full dry-run vs. live GPU comparison and error analysis: [docs/eval-scorecard.md
 
 | Document | Contents |
 | --- | --- |
+| [index.html](index.html) | Self-contained, zero-PII interactive web demo (Discord HITL triage, Grounding simulator, Funnel & GPU cost calculator) |
+| [assets/demo.mp4](assets/demo.mp4) | 30-second HD walkthrough (`1280×720`) covering tests, CLI routing table, grounding retry, Discord ACK, and tailored PDF CV |
+| [assets/demo.gif](assets/demo.gif) | Inline animated preview embedded at the top of this README |
 | [docs/architecture.md](docs/architecture.md) | 6-stage pipeline deep dive, edge-to-GPU sequence diagram, routing state machine, SQLite schema, UTC cron schedule |
 | [docs/eval-scorecard.md](docs/eval-scorecard.md) | Dry-run vs. live GPU benchmark comparison, cost/latency formula, ghost-job & grounding error analysis |
 | [docs/design-decisions.md](docs/design-decisions.md) | 6 Architecture Decision Records (ADRs) covering vLLM vs. APIs, CPU pre-ranking, grounding gates, edge proxies, and SQLite locking |

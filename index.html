@@ -1,0 +1,1766 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous Job Agent — Interactive Architecture Demo</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --surface: #111622;
+      --elevated: #171e2e;
+      --elevated-2: #1c2538;
+      --border: #232e45;
+      --border-strong: #324264;
+      --text: #e6edf7;
+      --muted: #93a4c1;
+      --dim: #6b7b99;
+      --path-a: #2ecc71;
+      --undisclosed: #3498db;
+      --path-b: #9b59b6;
+      --path-c: #1abc9c;
+      --scam: #e74c3c;
+      --caution: #f1c40f;
+      --discord-bg: #1e222b;
+      --discord-card: #262b36;
+      --discord-btn-green: #248046;
+      --discord-btn-blue: #5865f2;
+      --discord-btn-gray: #4e5058;
+      --discord-btn-red: #da373c;
+      --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: #7db7ff; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    button, input, select {
+      font-family: inherit;
+      font-size: inherit;
+    }
+
+    .app-shell {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+
+    /* Top Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .brand-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--elevated);
+      color: var(--muted);
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      white-space: nowrap;
+    }
+
+    .pill-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--path-a);
+    }
+
+    .brand-sub {
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+
+    .topbar-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ghost-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .ghost-link:hover {
+      border-color: var(--border-strong);
+      background: var(--elevated);
+      text-decoration: none;
+    }
+
+    /* Segmented Tabs */
+    .tabs-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 16px 0 18px;
+      padding: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      width: fit-content;
+      max-width: 100%;
+    }
+
+    .tab-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .tab-btn:hover { color: var(--text); }
+
+    .tab-btn.active {
+      background: var(--elevated-2);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Shared Workbench Surfaces */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      letter-spacing: 0.01em;
+    }
+
+    .mono { font-family: var(--font-mono); }
+    .muted { color: var(--muted); }
+    .small { font-size: 12px; }
+
+    /* Tab 1 Layout */
+    .triage-grid {
+      display: grid;
+      grid-template-columns: 330px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .filter-chip {
+      padding: 4px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .filter-chip.active {
+      background: var(--elevated-2);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .queue-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .queue-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      border-left: 3px solid transparent;
+      padding: 11px 14px;
+      color: var(--text);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .queue-item:last-child { border-bottom: 0; }
+    .queue-item:hover { background: rgba(255, 255, 255, 0.025); }
+    .queue-item.selected {
+      background: var(--elevated);
+      border-left-color: var(--undisclosed);
+    }
+
+    .queue-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .queue-company {
+      font-weight: 600;
+      font-size: 13px;
+    }
+
+    .queue-role {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .queue-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      font-weight: 550;
+      border: 1px solid transparent;
+    }
+
+    .badge-path-a { background: rgba(46, 204, 113, 0.14); color: #6ee7a0; border-color: rgba(46, 204, 113, 0.35); }
+    .badge-undisclosed { background: rgba(52, 152, 219, 0.14); color: #7cc4f8; border-color: rgba(52, 152, 219, 0.35); }
+    .badge-path-b { background: rgba(155, 89, 182, 0.16); color: #cfa2e8; border-color: rgba(155, 89, 182, 0.38); }
+    .badge-path-c { background: rgba(26, 188, 156, 0.15); color: #6ce5cd; border-color: rgba(26, 188, 156, 0.35); }
+    .badge-scam { background: rgba(231, 76, 60, 0.15); color: #f5948a; border-color: rgba(231, 76, 60, 0.35); }
+    .badge-caution { background: rgba(241, 196, 15, 0.14); color: #f7d969; border-color: rgba(241, 196, 15, 0.35); }
+    .badge-neutral { background: rgba(147, 164, 193, 0.12); color: var(--muted); border-color: var(--border-strong); }
+
+    /* Center Discord Stage */
+    .stage-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .discord-stage {
+      background: var(--discord-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+
+    .discord-channel-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 12px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 12.5px;
+      color: #b5bac1;
+    }
+
+    .discord-msg-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .bot-avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: #2b354b;
+      border: 1px solid #47587c;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: #c9d8f5;
+    }
+
+    .bot-tag {
+      background: #5865f2;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 3px;
+      letter-spacing: 0.03em;
+    }
+
+    .discord-embed {
+      background: var(--discord-card);
+      border-radius: 6px;
+      border-left: 4px solid var(--path-a);
+      padding: 14px 16px;
+      max-width: 760px;
+    }
+
+    .embed-title {
+      font-size: 15px;
+      font-weight: 650;
+      color: #7cc4f8;
+      margin: 0 0 10px;
+      line-height: 1.35;
+    }
+
+    .embed-fields {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 16px;
+    }
+
+    .embed-field.full {
+      grid-column: 1 / -1;
+    }
+
+    .embed-field-name {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #f2f3f5;
+      margin-bottom: 2px;
+    }
+
+    .embed-field-val {
+      font-size: 13px;
+      color: #dbdee1;
+      white-space: pre-line;
+      word-break: break-word;
+    }
+
+    .embed-code {
+      display: inline-block;
+      background: #1a1d24;
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #e6edf7;
+    }
+
+    .embed-footer {
+      margin-top: 12px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      font-size: 11.5px;
+      color: #949ba4;
+      font-family: var(--font-mono);
+    }
+
+    .action-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .discord-btn {
+      border: 0;
+      border-radius: 4px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #ffffff;
+      cursor: pointer;
+      transition: filter 0.12s ease, opacity 0.12s ease;
+    }
+    .discord-btn:hover { filter: brightness(1.1); }
+    .discord-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-green { background: var(--discord-btn-green); }
+    .btn-blue { background: var(--discord-btn-blue); }
+    .btn-gray { background: var(--discord-btn-gray); }
+    .btn-red { background: var(--discord-btn-red); }
+
+    /* Edge-to-Modal Trace Strip */
+    .trace-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    .trace-step {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .trace-step.done {
+      border-color: rgba(46, 204, 113, 0.45);
+      background: rgba(46, 204, 113, 0.08);
+    }
+
+    .trace-step.active {
+      border-color: rgba(52, 152, 219, 0.55);
+      background: rgba(52, 152, 219, 0.1);
+    }
+
+    .trace-step-label {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--muted);
+    }
+
+    .trace-step-val {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    /* Lower Two-Column Detail: PDF Preview + Activity Log */
+    .lower-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .pdf-paper {
+      background: #f8fafc;
+      color: #0f172a;
+      border-radius: 6px;
+      padding: 22px 24px;
+      border: 1px solid #cbd5e1;
+      font-family: Arial, Helvetica, sans-serif;
+    }
+
+    .pdf-name {
+      font-size: 17px;
+      font-weight: 700;
+      color: #090d16;
+      margin: 0 0 2px;
+    }
+
+    .pdf-target {
+      font-size: 12px;
+      font-weight: 700;
+      color: #334155;
+      margin-bottom: 4px;
+    }
+
+    .pdf-contact {
+      font-size: 11px;
+      color: #475569;
+      padding-bottom: 8px;
+      border-bottom: 1.5px solid #cbd5e1;
+      margin-bottom: 10px;
+    }
+
+    .pdf-section-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #1e293b;
+      border-bottom: 1px solid #cbd5e1;
+      padding-bottom: 2px;
+      margin: 10px 0 6px;
+    }
+
+    .pdf-list {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #1e293b;
+    }
+    .pdf-list li { margin-bottom: 4px; }
+
+    .log-list {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 430px;
+      overflow-y: auto;
+    }
+
+    .log-entry {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 12px;
+    }
+
+    .log-entry-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+
+    /* Tab 2: Claim-Grounding Simulator */
+    .split-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      align-items: start;
+    }
+
+    .grounding-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .ctrl-btn {
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--elevated);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+    }
+    .ctrl-btn.active {
+      background: var(--undisclosed);
+      border-color: var(--undisclosed);
+      color: #09131f;
+    }
+
+    .box-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .token-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .token-pill {
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+    }
+    .token-ok { border-color: rgba(46, 204, 113, 0.5); color: #6ee7a0; background: rgba(46, 204, 113, 0.1); }
+    .token-bad { border-color: rgba(231, 76, 60, 0.55); color: #f5948a; background: rgba(231, 76, 60, 0.14); }
+
+    .text-input {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    .text-input:focus {
+      outline: 2px solid rgba(52, 152, 219, 0.4);
+      border-color: var(--undisclosed);
+    }
+
+    /* Tab 3: Funnel & Privacy */
+    .funnel-rail {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .funnel-node {
+      text-align: left;
+      padding: 11px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .funnel-node.active {
+      background: var(--elevated-2);
+      border-color: var(--undisclosed);
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 150px minmax(0, 1fr);
+      gap: 8px 14px;
+      font-size: 13px;
+    }
+    .kv-key { color: var(--muted); font-family: var(--font-mono); font-size: 12px; }
+
+    /* Tab 4: Eval Scorecard */
+    .score-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .score-table th, .score-table td {
+      text-align: left;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .score-table th {
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .score-table tr:last-child td { border-bottom: 0; }
+
+    .meter-track {
+      width: 100%;
+      height: 6px;
+      background: var(--bg);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .meter-fill {
+      height: 100%;
+      background: var(--path-a);
+    }
+
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin: 10px 0;
+    }
+    .slider-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--undisclosed);
+    }
+
+    .stat-pair {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .stat-box {
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .stat-num {
+      font-size: 20px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      margin-top: 2px;
+    }
+
+    @media (max-width: 1024px) {
+      .triage-grid, .lower-grid, .split-2 { grid-template-columns: 1fr; }
+      .funnel-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .trace-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 640px) {
+      .app-shell { padding: 14px 12px 36px; }
+      .embed-fields, .trace-strip, .funnel-rail, .kv-grid, .stat-pair { grid-template-columns: 1fr; }
+      .tabs-bar { width: 100%; }
+      .tab-btn { flex: 1 1 auto; text-align: center; padding: 7px 8px; font-size: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-title-row">
+          <h1>Autonomous Job Agent — Interactive Workbench</h1>
+          <span class="pill"><span class="pill-dot"></span>Zero-PII Synthetic Cohort · Alex Mercer</span>
+        </div>
+        <div class="brand-sub">
+          Offline interactive replica of Stage 1–6 routing, Claim-Grounding Gate, Cloudflare Worker Ed25519 proxy, and Pure-Python ATS PDF output.
+        </div>
+      </div>
+      <nav class="topbar-links" aria-label="Repository links">
+        <a class="ghost-link" href="README.md">Case Study README</a>
+        <a class="ghost-link" href="assets/demo.mp4">30s Video (MP4)</a>
+        <a class="ghost-link" href="docs/eval-scorecard.md">Eval Scorecard</a>
+      </nav>
+    </header>
+
+    <div class="tabs-bar" role="tablist" aria-label="Demo views">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-tab="triage">1. Discord Digest &amp; HITL</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="grounding">2. Claim-Grounding Gate</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="funnel">3. Pipeline &amp; Privacy Boundary</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="evals">4. Live L4 Eval &amp; Cost</button>
+    </div>
+
+    <!-- TAB 1: DISCORD DIGEST & HITL TRIAGE -->
+    <section id="tab-triage" class="tab-panel active">
+      <div class="triage-grid">
+        <aside class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Synthetic Cohort (7 Postings)</span>
+            <span class="mono small muted" id="cohort-summary">4 digest · 3 filtered</span>
+          </div>
+          <div class="filter-row" id="cohort-filters"></div>
+          <div class="queue-list" id="queue-list"></div>
+        </aside>
+
+        <div class="stage-stack">
+          <div class="discord-stage">
+            <div class="discord-channel-bar">
+              <span><strong style="color:#f2f3f5;">#daily-digest</strong> — Ranked HITL Triage</span>
+              <span class="mono small" id="alerts-telemetry-bar">shortlisted 6 | dropped (&lt;40) 1 | Apply 2 | Path B 1 | Path C 1 | grounding failures 0</span>
+            </div>
+            <div class="discord-msg-header">
+              <span class="bot-avatar">JA</span>
+              <strong style="color:#f2f3f5;font-size:13.5px;">Job Agent</strong>
+              <span class="bot-tag">APP</span>
+              <span class="small muted">Today · Synthetic Replay</span>
+            </div>
+            <div class="discord-embed" id="discord-embed"></div>
+            <div class="action-row" id="discord-actions"></div>
+          </div>
+
+          <div class="trace-strip" id="edge-trace" aria-label="Edge to Modal webhook execution trace"></div>
+
+          <div class="lower-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <span class="panel-title" id="pdf-panel-title">Tailored ATS CV Preview (tailored_cv_demo.pdf)</span>
+                <span class="mono small muted" id="pdf-meta">%PDF-1.4 · 4,140 B</span>
+              </div>
+              <div style="padding:14px;">
+                <div class="pdf-paper" id="pdf-preview"></div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <span class="panel-title">Interaction &amp; CRM Log</span>
+                <span class="mono small muted">SQLite + JSONL</span>
+              </div>
+              <div class="log-list" id="activity-log"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: CLAIM-GROUNDING GATE SIMULATOR -->
+    <section id="tab-grounding" class="tab-panel">
+      <div class="panel" style="margin-bottom:16px;">
+        <div class="panel-head">
+          <span class="panel-title">Live Grounding Retry Trace — Helios Grid Telemetry</span>
+          <span class="mono small muted">Regex: \d+(?:\.\d+)?%?</span>
+        </div>
+        <div class="grounding-controls" id="grounding-step-bar"></div>
+        <div class="box-body" id="grounding-trace-body"></div>
+      </div>
+
+      <div class="split-2">
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Source of Truth: Verified Candidate Claim</span>
+            <span class="mono small muted">id: work_telemetry_01</span>
+          </div>
+          <div class="box-body">
+            <div id="source-claim-text" style="padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;"></div>
+            <div>
+              <div class="small muted" style="margin-bottom:6px;">Allowed numeric tokens extracted verbatim:</div>
+              <div class="token-row" id="allowed-tokens-row"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Interactive Verifier — Test Your Own Bullet</span>
+            <span class="mono small" id="custom-verdict-pill"></span>
+          </div>
+          <div class="box-body">
+            <label class="small muted" for="custom-bullet-input">Edit the bullet below to test how the deterministic gate catches inflated or unverified numbers:</label>
+            <input id="custom-bullet-input" class="text-input" type="text" value="Monitored RMS IoT telemetry across 120 field sites and cut unplanned downtime by 94%." />
+            <div>
+              <div class="small muted" style="margin-bottom:6px;">Token provenance check:</div>
+              <div class="token-row" id="custom-tokens-row"></div>
+            </div>
+            <div class="small mono" id="custom-violation-msg"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 6-STAGE FUNNEL & PRIVACY BOUNDARY -->
+    <section id="tab-funnel" class="tab-panel">
+      <div class="funnel-rail" id="funnel-rail"></div>
+      <div class="split-2">
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title" id="stage-detail-title">Stage Detail</span>
+            <span class="mono small muted" id="stage-compute-badge"></span>
+          </div>
+          <div class="box-body" id="stage-detail-body"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title">In-Memory Compensation Boundary Audit</span>
+            <span class="badge badge-path-a">0 Baseline Leaks</span>
+          </div>
+          <div class="box-body">
+            <div class="small muted">
+              Private baseline figures live solely inside transient Python memory (<span class="mono">CompBaseline</span>) during USD-pivot FX routing and never enter SQLite, logs, or Discord JSON.
+            </div>
+            <div class="kv-grid" style="padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;">
+              <span class="kv-key">In-Memory Only</span>
+              <span class="mono small">synthetic_total = $80,000/yr · path_a_threshold (+20%) = $96,000/yr</span>
+              <span class="kv-key">Persisted in DB</span>
+              <span class="mono small">route = "Apply (Path A)" · safe_comp_label = "Meets Path A target ($110,000 - $130,000/yr)"</span>
+              <span class="kv-key">Discord Embed Scan</span>
+              <span class="mono small" style="color:#6ee7a0;">embed_leaks = 0 (checked against synthetic baseline figures)</span>
+              <span class="kv-key">SQLite Eval Scan</span>
+              <span class="mono small" style="color:#6ee7a0;">db_leaks = 0 (checked across evaluations &amp; drafts)</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: LIVE GPU EVAL SCORECARD & COST CALCULATOR -->
+    <section id="tab-evals" class="tab-panel">
+      <div class="split-2">
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title">75-Job Golden Benchmark + 10 Grounding Cases</span>
+            <div style="display:flex;gap:6px;" id="eval-mode-toggle"></div>
+          </div>
+          <table class="score-table">
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>Gate</th>
+                <th>Measured</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="eval-table-body"></tbody>
+          </table>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Modal L4 Serverless GPU Cost Model</span>
+            <span class="mono small muted">$0.80/hr · min_containers=0</span>
+          </div>
+          <div class="box-body">
+            <div class="small muted">
+              Measured live latency on <span class="mono">Qwen/Qwen2.5-14B-Instruct-AWQ</span> is <strong style="color:var(--text);">3.6555 s/job</strong>. Stage 2 CPU pre-ranking discards ineligible roles before waking the GPU.
+            </div>
+            <label class="small muted" for="daily-jobs-slider">
+              Daily shortlisted jobs sent to GPU: <strong class="mono" style="color:var(--text);" id="daily-jobs-val">50 jobs/day</strong>
+            </label>
+            <div class="slider-row">
+              <span class="mono small muted">10</span>
+              <input id="daily-jobs-slider" type="range" min="10" max="200" step="5" value="50" />
+              <span class="mono small muted">200</span>
+            </div>
+            <div class="stat-pair">
+              <div class="stat-box">
+                <div class="small muted">Monthly L4 GPU Hours</div>
+                <div class="stat-num" id="calc-gpu-hours">1.52 hrs</div>
+              </div>
+              <div class="stat-box">
+                <div class="small muted">Projected Monthly Cost</div>
+                <div class="stat-num" style="color:#6ee7a0;" id="calc-monthly-cost">$1.22 / mo</div>
+              </div>
+            </div>
+            <div class="mono small muted" id="calc-formula">
+              (3.6555s × 50/day × 30d) / 3600 × $0.80/hr = $1.2185
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const JOBS = [
+        {
+          id: 1,
+          source: "greenhouse",
+          company: "Helios Grid Telemetry",
+          title: "Associate IoT Data Scientist",
+          location: "Remote - Worldwide",
+          trust: 93,
+          trustCat: "legit",
+          reposts: 0,
+          fit: 91,
+          auth: "keep_remote",
+          route: "Apply (Path A)",
+          badgeClass: "badge-path-a",
+          color: "#2ECC71",
+          compLabel: "Meets Path A target ($110,000 - $130,000/yr)",
+          upside: [],
+          missing: [],
+          linkedin: '"Head of Data" OR "Telemetry Lead" "Helios Grid Telemetry"',
+          urlLabel: "careers.example.invalid/helios-grid/associate-iot-ds",
+          bullets: [
+            "Monitored distributed remote monitoring system (RMS) IoT telemetry across 120 field sites over 2.5 years and reduced alarm triage overhead by 30%.",
+            "Built automated Python and SQL anomaly reporting pipelines covering 3.7 years of cumulative operational and technical work history.",
+            "Deployed a two-stage semantic recommender (MiniLM bi-encoder + cross-encoder reranking) with FastAPI achieving 89% hit rate@10 across 239 queries."
+          ],
+          outreach: "Hi Helios Grid Telemetry team, I applied for the Associate IoT Data Scientist role given my experience in remote sensor monitoring. I monitored RMS IoT telemetry across 120 field sites over 2.5 years and reduced alarm triage overhead by 30%. Would welcome a brief chat if my background fits.",
+          inDigest: true,
+          filterReason: null
+        },
+        {
+          id: 2,
+          source: "ashby",
+          company: "MedLoom BioAI",
+          title: "Clinical NLP & ML Engineer",
+          location: "Remote - EMEA / Worldwide",
+          trust: 90,
+          trustCat: "legit",
+          reposts: 0,
+          fit: 87,
+          auth: "keep_remote",
+          route: "Apply (Comp Undisclosed — Check)",
+          badgeClass: "badge-undisclosed",
+          color: "#3498DB",
+          compLabel: "Comp undisclosed — verify range",
+          upside: [],
+          missing: ["Kubernetes"],
+          linkedin: '"VP of AI" OR "ML Engineering Manager" "MedLoom BioAI"',
+          urlLabel: "careers.example.invalid/medloom-bioai/clinical-nlp-ml",
+          bullets: [
+            "Trained a clinical classification pipeline with custom scikit-learn transformers, SHAP explainability, and 0.88 PR-AUC on tabular medical risk features.",
+            "Built a two-stage semantic recommender (MiniLM bi-encoder + cross-encoder reranking) deployed with FastAPI achieving 89% hit rate@10 across 239 queries."
+          ],
+          outreach: "Hi MedLoom BioAI team, I applied for the Clinical NLP & ML Engineer role because of my hands-on work in clinical classification and retrieval. Previously I trained a clinical pipeline achieving 0.88 PR-AUC on tabular medical risk features. Happy to share a brief walkthrough if helpful.",
+          inDigest: true,
+          filterReason: null
+        },
+        {
+          id: 3,
+          source: "lever",
+          company: "NovaScale Labs",
+          title: "Paid Machine Learning Intern (Conversion Track)",
+          location: "Remote - Anywhere",
+          trust: 86,
+          trustCat: "legit",
+          reposts: 0,
+          fit: 75,
+          auth: "keep_remote",
+          route: "Path B — Your Call",
+          badgeClass: "badge-path-b",
+          color: "#9B59B6",
+          compLabel: "Below Path A target ($2,400/month)",
+          upside: ["structured mentorship", "full-time conversion"],
+          missing: ["Ray"],
+          linkedin: '"ML Team Lead" OR "Engineering Manager" "NovaScale Labs"',
+          urlLabel: "careers.example.invalid/novascale/ml-intern",
+          bullets: [
+            "Built a two-stage semantic recommender (MiniLM bi-encoder + cross-encoder reranking) deployed with FastAPI achieving 89% hit rate@10 across 239 queries.",
+            "Pursuing a Master of Information Technology (AI) with hands-on Python, SQL, PyTorch, scikit-learn, XGBoost, and RAG experience."
+          ],
+          outreach: "Hi NovaScale Labs team, I applied for the Paid Machine Learning Intern role given my focus on retrieval and offline evaluation. I built a two-stage semantic recommender achieving 89% hit rate@10 across 239 queries. Would value a brief chat.",
+          inDigest: true,
+          filterReason: null
+        },
+        {
+          id: 4,
+          source: "path_c_fellowship",
+          company: "Aether AI Institute",
+          title: "AI for Science Research Fellow",
+          location: "Remote / Visa Sponsorship",
+          trust: 94,
+          trustCat: "legit",
+          reposts: 0,
+          fit: 83,
+          auth: "keep_visa",
+          route: "Path C — Research & Fellowships",
+          badgeClass: "badge-path-c",
+          color: "#1ABC9C",
+          compLabel: "Path C research/fellowship ($3,500/month)",
+          upside: ["research fellowship", "visa sponsorship"],
+          missing: ["JAX"],
+          linkedin: '"Research Lead" OR "Fellowship Director" "Aether AI Institute"',
+          urlLabel: "careers.example.invalid/aether-ai/research-fellow",
+          bullets: [
+            "Benchmarked ESM-2 protein embedding compression and vector retrieval indexing in PyTorch to cut memory footprint by 4x.",
+            "Built a two-stage semantic recommender (MiniLM bi-encoder + cross-encoder reranking) deployed with FastAPI achieving 89% hit rate@10 across 239 queries."
+          ],
+          outreach: "Hi Aether AI Institute team, I applied for the AI for Science Research Fellow cohort given my protein embedding and retrieval work. I benchmarked ESM-2 embedding compression in PyTorch to cut memory footprint by 4x. Would welcome a brief chat.",
+          inDigest: true,
+          filterReason: null
+        },
+        {
+          id: 5,
+          source: "remotive",
+          company: "QuickCash Remote Ops",
+          title: "Instant Approval AI Data Specialist",
+          location: "Remote - Worldwide",
+          trust: 12,
+          trustCat: "scam",
+          reposts: 0,
+          fit: null,
+          auth: null,
+          route: "auto_discard",
+          badgeClass: "badge-scam",
+          color: "#E74C3C",
+          compLabel: "Auto-discarded (low trust)",
+          upside: [],
+          missing: [],
+          linkedin: "",
+          urlLabel: "careers.example.invalid/quickcash/instant-ai",
+          bullets: [],
+          outreach: "",
+          inDigest: false,
+          filterReason: "Stage 5 TrustAgent scored 12/100 (scam). Red flags: no video interview, immediate offer, passport scan, bank routing request. Skipped FitAgent & TailorAgent to save GPU."
+        },
+        {
+          id: 6,
+          source: "arbeitnow",
+          company: "Apex Retail Analytics",
+          title: "Junior Reporting Analyst",
+          location: "Remote - Global",
+          trust: 82,
+          trustCat: "legit",
+          reposts: 0,
+          fit: 62,
+          auth: "keep_remote",
+          route: "Skip",
+          badgeClass: "badge-neutral",
+          color: "#6B7B99",
+          compLabel: "Below Path A target ($36,000/yr)",
+          upside: [],
+          missing: ["dbt"],
+          linkedin: "",
+          urlLabel: "careers.example.invalid/apex-retail/junior-analyst",
+          bullets: [],
+          outreach: "",
+          inDigest: false,
+          filterReason: "Deterministic Comp Router assigned Skip: annualized compensation ($36,000/yr) is below the synthetic baseline without mentorship, conversion, or visa upside signals."
+        },
+        {
+          id: 7,
+          source: "greenhouse",
+          company: "Stealth Staff Systems",
+          title: "Principal Staff ML Architect",
+          location: "US Only",
+          trust: null,
+          trustCat: "stage2_discard",
+          reposts: 0,
+          fit: null,
+          auth: "discard",
+          route: "Stage 2 Rule Discard",
+          badgeClass: "badge-neutral",
+          color: "#6B7B99",
+          compLabel: "Filtered pre-GPU ($0 LLM cost)",
+          upside: [],
+          missing: [],
+          linkedin: "",
+          urlLabel: "careers.example.invalid/stealth-staff/principal-ml",
+          bullets: [],
+          outreach: "",
+          inDigest: false,
+          filterReason: "Stage 2 deterministic rules rejected before GPU inference: flags = [\"auth:excluded\", \"seniority:too_senior\"] (US citizenship required, no visa sponsorship, 8+ years experience)."
+        }
+      ];
+
+      const STAGES = [
+        {
+          id: "s1",
+          short: "Stage 1",
+          name: "Ingestion & Repost Tracker",
+          tier: "CPU Cron · 0 */6 * * *",
+          inputs: "Greenhouse, Lever, Ashby APIs, remote boards, regional RSS, curated fellowship JSON",
+          outputs: "NormalizedJob rows + SHA-256 content hashes + 14-day job_snapshots tracking",
+          invariant: "Idempotent upsert: repeat fetch produces new=0, updated=7, preserving repost_count history."
+        },
+        {
+          id: "s2",
+          short: "Stage 2",
+          name: "Rules & MiniLM Pre-Ranker",
+          tier: "CPU Cron · all-MiniLM-L6-v2",
+          inputs: "Unseen jobs + multi-tier positioning anchor queries",
+          outputs: "Auth tag, rule flags, cosine similarity shortlist with local & fellowship quotas",
+          invariant: "Rejects US-only/over-senior/obvious-scam roles before waking the GPU container."
+        },
+        {
+          id: "s3",
+          short: "Stages 3–4",
+          name: "Scale-to-Zero vLLM Server",
+          tier: "Modal NVIDIA L4 · min_containers=0",
+          inputs: "Bearer-authenticated /v1/chat/completions with strict JSON Schema",
+          outputs: "Qwen2.5-14B-Instruct-AWQ structured JSON (100% schema validity)",
+          invariant: "Zero data leaves self-hosted infrastructure; scales down to $0 when idle."
+        },
+        {
+          id: "s5",
+          short: "Stage 5",
+          name: "Trust / Fit / FX / Grounding",
+          tier: "Async Orchestrator (max_concurrency=8)",
+          inputs: "Shortlisted jobs + candidate claims + in-memory CompBaseline + live FX pivot",
+          outputs: "Evaluations + claim-grounded bullets, 3-sentence outreach, LinkedIn query",
+          invariant: "Baseline comp figures exist only in RAM; numeric regex verifier blocks metric hallucination."
+        },
+        {
+          id: "s6",
+          short: "Stage 6",
+          name: "Edge Proxy, Discord & PDF",
+          tier: "Cloudflare Worker + Modal ASGI (10s)",
+          inputs: "Discord Ed25519 button clicks & slash commands (/ask, /jobs, /stats, /profile)",
+          outputs: "<50ms edge ACK, SQLite CRM state, pure-Python PDF 1.4 tailored CV",
+          invariant: "Double Ed25519 verification + SSRF allowlist on profile URL sync + contact-PII-free CRM."
+        }
+      ];
+
+      const EVAL_RUNS = {
+        live: {
+          label: "Live Modal L4 (Qwen2.5-14B-AWQ)",
+          rows: [
+            { metric: "Structured JSON Validity", gate: ">= 99.0%", value: "100.0% (160 / 160)", pct: 100, ok: true },
+            { metric: "Scam Detection Recall", gate: ">= 90.0%", value: "100.0% (10 / 10)", pct: 100, ok: true },
+            { metric: "Legitimate Job Preservation", gate: ">= 90.0%", value: "100.0% (58 / 58)", pct: 100, ok: true },
+            { metric: "Ghost-Job Detection Recall", gate: "Tracked", value: "85.71% (6 / 7)", pct: 85.7, ok: true },
+            { metric: "Fit Ranking Alignment (Spearman rho)", gate: ">= 0.60", value: "0.7905 (n=58, p=0.0)", pct: 79.1, ok: true },
+            { metric: "Claim-Grounding Fabrications", gate: "0", value: "0 / 22 bullets (10 drafts)", pct: 100, ok: true },
+            { metric: "Mean Latency / Job", gate: "—", value: "3.6555 s (274.16 s total)", pct: 72, ok: true },
+            { metric: "Projected Monthly L4 Cost", gate: "—", value: "$1.22 / mo (50 jobs/day)", pct: 92, ok: true }
+          ]
+        },
+        dry: {
+          label: "Dry-Run Baseline (mock-stage2-dry-run)",
+          rows: [
+            { metric: "Structured JSON Validity", gate: ">= 99.0%", value: "100.0% (160 / 160)", pct: 100, ok: true },
+            { metric: "Scam Detection Recall", gate: ">= 90.0%", value: "100.0% (10 / 10)", pct: 100, ok: true },
+            { metric: "Legitimate Job Preservation", gate: ">= 90.0%", value: "100.0% (58 / 58)", pct: 100, ok: true },
+            { metric: "Ghost-Job Detection Recall", gate: "Tracked", value: "100.0% (7 / 7)", pct: 100, ok: true },
+            { metric: "Fit Ranking Alignment (Spearman rho)", gate: ">= 0.60", value: "0.8212 (n=58, p=0.0)", pct: 82.1, ok: true },
+            { metric: "Claim-Grounding Fabrications", gate: "0", value: "0 / 20 bullets (10 drafts)", pct: 100, ok: true },
+            { metric: "Mean Latency / Job", gate: "—", value: "0.0027 s (CPU mock)", pct: 100, ok: true },
+            { metric: "Projected Monthly L4 Cost", gate: "—", value: "$0.00 / mo (Dry Run)", pct: 100, ok: true }
+          ]
+        }
+      };
+
+      const SOURCE_CLAIM = {
+        id: "work_telemetry_01",
+        text: "Monitored distributed remote monitoring system (RMS) IoT telemetry across 120 field sites over 2.5 years and reduced alarm triage overhead by 30%."
+      };
+
+      const NUMBER_RE = /\d+(?:\.\d+)?%?/g;
+
+      function el(tag, attrs, text) {
+        const node = document.createElement(tag);
+        if (attrs) {
+          for (const [k, v] of Object.entries(attrs)) {
+            if (k === "class") node.className = v;
+            else if (k === "style") node.setAttribute("style", v);
+            else node.setAttribute(k, v);
+          }
+        }
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      // App state
+      const state = {
+        activeTab: "triage",
+        filter: "all",
+        selectedJobId: 1,
+        decisions: {},
+        traceStep: 0,
+        logs: [
+          { ts: "05:00:02", tag: "PIPELINE", msg: "Stage 1–5 synthetic replay complete: 6 shortlisted, 4 tailored, 0 grounding failures, 0 baseline leaks." }
+        ],
+        groundingStep: 0,
+        activeStageId: "s5",
+        evalMode: "live"
+      };
+
+      // Tabs
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const tab = btn.getAttribute("data-tab");
+          state.activeTab = tab;
+          document.querySelectorAll(".tab-btn").forEach((b) => {
+            const active = b.getAttribute("data-tab") === tab;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-selected", active ? "true" : "false");
+          });
+          document.querySelectorAll(".tab-panel").forEach((p) => {
+            p.classList.toggle("active", p.id === "tab-" + tab);
+          });
+        });
+      });
+
+      // Tab 1 Rendering
+      function getFilteredJobs() {
+        if (state.filter === "digest") return JOBS.filter((j) => j.inDigest);
+        if (state.filter === "filtered") return JOBS.filter((j) => !j.inDigest);
+        return JOBS;
+      }
+
+      function renderFilters() {
+        const container = document.getElementById("cohort-filters");
+        const defs = [
+          { id: "all", label: "All (7)" },
+          { id: "digest", label: "Digest Cards (4)" },
+          { id: "filtered", label: "Filtered / Discarded (3)" }
+        ];
+        const nodes = defs.map((d) => {
+          const btn = el("button", { class: "filter-chip" + (state.filter === d.id ? " active" : ""), type: "button" }, d.label);
+          btn.addEventListener("click", () => {
+            state.filter = d.id;
+            const visible = getFilteredJobs();
+            if (!visible.some((j) => j.id === state.selectedJobId) && visible.length) {
+              state.selectedJobId = visible[0].id;
+            }
+            renderTriage();
+          });
+          return btn;
+        });
+        container.replaceChildren(...nodes);
+      }
+
+      function renderQueue() {
+        const list = document.getElementById("queue-list");
+        const items = getFilteredJobs();
+        const nodes = items.map((job) => {
+          const btn = el("button", {
+            type: "button",
+            class: "queue-item" + (job.id === state.selectedJobId ? " selected" : "")
+          });
+          const top = el("div", { class: "queue-top" });
+          top.appendChild(el("span", { class: "queue-company" }, job.company));
+          top.appendChild(el("span", { class: "mono small muted" }, "#" + job.id));
+
+          const role = el("div", { class: "queue-role" }, job.title);
+          const meta = el("div", { class: "queue-meta" });
+          meta.appendChild(el("span", { class: "badge " + job.badgeClass }, job.route));
+          if (job.fit !== null) meta.appendChild(el("span", { class: "badge badge-neutral" }, "Fit " + job.fit));
+          const dec = state.decisions[job.id];
+          if (dec) {
+            const decClass = dec === "Approved" || dec === "Kept" ? "badge-path-a" : dec === "Flagged Fake" ? "badge-scam" : "badge-caution";
+            meta.appendChild(el("span", { class: "badge " + decClass }, dec));
+          }
+
+          btn.appendChild(top);
+          btn.appendChild(role);
+          btn.appendChild(meta);
+          btn.addEventListener("click", () => {
+            state.selectedJobId = job.id;
+            state.traceStep = state.decisions[job.id] === "Approved" ? 4 : 0;
+            renderTriage();
+          });
+          return btn;
+        });
+        list.replaceChildren(...nodes);
+      }
+
+      function addLog(tag, msg) {
+        const now = new Date();
+        const ts = [now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+        state.logs.unshift({ ts, tag, msg });
+        if (state.logs.length > 20) state.logs.pop();
+        renderLogs();
+      }
+
+      function renderEmbed(job) {
+        const embed = document.getElementById("discord-embed");
+        embed.style.borderLeftColor = job.color;
+        const children = [];
+
+        if (!job.inDigest) {
+          children.push(el("div", { class: "embed-title", style: "color:#f5948a;" }, "[" + job.route + "] " + job.title + " — " + job.company));
+          const fields = el("div", { class: "embed-fields" });
+          const f1 = el("div", { class: "embed-field" });
+          f1.appendChild(el("div", { class: "embed-field-name" }, "Stage / Trust"));
+          const v1 = el("div", { class: "embed-field-val" });
+          v1.appendChild(el("span", { class: "embed-code" }, job.trust !== null ? job.trust + "/100 (" + job.trustCat + ")" : "Pre-LLM Rule Gate"));
+          f1.appendChild(v1);
+
+          const f2 = el("div", { class: "embed-field" });
+          f2.appendChild(el("div", { class: "embed-field-name" }, "Outcome"));
+          f2.appendChild(el("div", { class: "embed-field-val" }, job.compLabel));
+
+          const f3 = el("div", { class: "embed-field full" });
+          f3.appendChild(el("div", { class: "embed-field-name" }, "Why Filtered / Discarded"));
+          f3.appendChild(el("div", { class: "embed-field-val" }, job.filterReason));
+
+          fields.append(f1, f2, f3);
+          children.push(fields);
+          children.push(el("div", { class: "embed-footer" }, "Job ID #" + job.id + " | " + job.source + " | Not posted to #daily-digest"));
+          embed.replaceChildren(...children);
+          return;
+        }
+
+        children.push(el("div", { class: "embed-title" }, "[" + job.route + "] " + job.title + " — " + job.company));
+        const fields = el("div", { class: "embed-fields" });
+
+        const fTrust = el("div", { class: "embed-field" });
+        fTrust.appendChild(el("div", { class: "embed-field-name" }, "Trust & Reposts"));
+        const vTrust = el("div", { class: "embed-field-val" });
+        vTrust.appendChild(el("span", { class: "embed-code" }, job.trust + "/100"));
+        vTrust.appendChild(document.createTextNode(" | reposts "));
+        vTrust.appendChild(el("span", { class: "embed-code" }, String(job.reposts)));
+        fTrust.appendChild(vTrust);
+
+        const fFit = el("div", { class: "embed-field" });
+        fFit.appendChild(el("div", { class: "embed-field-name" }, "Fit & Auth"));
+        const vFit = el("div", { class: "embed-field-val" });
+        vFit.appendChild(el("span", { class: "embed-code" }, job.fit + "/100"));
+        vFit.appendChild(document.createTextNode(" | "));
+        vFit.appendChild(el("span", { class: "embed-code" }, job.auth));
+        fFit.appendChild(vFit);
+
+        const fComp = el("div", { class: "embed-field full" });
+        fComp.appendChild(el("div", { class: "embed-field-name" }, "Comp & Upside"));
+        fComp.appendChild(el("div", { class: "embed-field-val" }, job.compLabel + (job.upside.length ? "\nUpside: " + job.upside.join(", ") : "")));
+
+        const fMiss = el("div", { class: "embed-field full" });
+        fMiss.appendChild(el("div", { class: "embed-field-name" }, "Missing Skills"));
+        fMiss.appendChild(el("div", { class: "embed-field-val" }, job.missing.length ? job.missing.join(", ") : "None flagged"));
+
+        const fLinks = el("div", { class: "embed-field full" });
+        fLinks.appendChild(el("div", { class: "embed-field-name" }, "Links"));
+        const vLinks = el("div", { class: "embed-field-val" });
+        const applyLink = el("a", { href: "#synthetic-apply" }, "Apply here (" + job.urlLabel + ")");
+        applyLink.addEventListener("click", (e) => {
+          e.preventDefault();
+          addLog("LINK", "Synthetic demo URL (" + job.urlLabel + ") — external navigation disabled.");
+        });
+        vLinks.appendChild(applyLink);
+        vLinks.appendChild(document.createElement("br"));
+        vLinks.appendChild(document.createTextNode("LinkedIn query: "));
+        vLinks.appendChild(el("span", { class: "embed-code" }, job.linkedin));
+        fLinks.appendChild(vLinks);
+
+        const fPrev = el("div", { class: "embed-field full" });
+        fPrev.appendChild(el("div", { class: "embed-field-name" }, "Tailored Preview (0 Fabrications Verified)"));
+        const prevText = job.bullets.map((b) => "• " + b).join("\n") + "\n\nOutreach: " + job.outreach;
+        fPrev.appendChild(el("div", { class: "embed-field-val" }, prevText));
+
+        fields.append(fTrust, fFit, fComp, fMiss, fLinks, fPrev);
+        children.push(fields);
+        children.push(el("div", { class: "embed-footer" }, "Job ID #" + job.id + " | " + job.source));
+        embed.replaceChildren(...children);
+      }
+
+      function runApprovalTrace(job) {
+        state.traceStep = 1;
+        renderTrace();
+        setTimeout(() => { state.traceStep = 2; renderTrace(); }, 180);
+        setTimeout(() => { state.traceStep = 3; renderTrace(); }, 360);
+        setTimeout(() => {
+          state.traceStep = 4;
+          state.decisions[job.id] = "Approved";
+          addLog("APPROVE", "Worker Ed25519 ACK (38ms) -> SQLite applications=approved -> rendered tailored_cv_demo.pdf for " + job.company + ".");
+          renderTriage();
+        }, 560);
+      }
+
+      function renderActions(job) {
+        const row = document.getElementById("discord-actions");
+        if (!job.inDigest) {
+          row.replaceChildren(el("span", { class: "small muted mono" }, "No Discord ActionRow emitted for filtered/discarded postings."));
+          return;
+        }
+        const buttons = [];
+        const approveBtn = el("button", { type: "button", class: "discord-btn btn-green" }, "Approve & Draft");
+        approveBtn.addEventListener("click", () => runApprovalTrace(job));
+        buttons.push(approveBtn);
+
+        if (job.route === "Path B — Your Call" || job.route === "Path C — Research & Fellowships") {
+          const label = job.route.startsWith("Path B") ? "Path B — Keep" : "Path C — Keep";
+          const keepBtn = el("button", { type: "button", class: "discord-btn btn-blue" }, label);
+          keepBtn.addEventListener("click", () => {
+            state.decisions[job.id] = "Kept";
+            addLog("KEEP", "Marked #" + job.id + " (" + job.company + ") as " + label + " in SQLite applications.");
+            renderTriage();
+          });
+          buttons.push(keepBtn);
+        }
+
+        const skipBtn = el("button", { type: "button", class: "discord-btn btn-gray" }, "Skip");
+        skipBtn.addEventListener("click", () => {
+          state.decisions[job.id] = "Skipped";
+          state.traceStep = 0;
+          addLog("SKIP", "Marked #" + job.id + " (" + job.company + ") skipped in SQLite applications.");
+          renderTriage();
+        });
+        buttons.push(skipBtn);
+
+        const flagBtn = el("button", { type: "button", class: "discord-btn btn-red" }, "Flag Fake");
+        flagBtn.addEventListener("click", () => {
+          state.decisions[job.id] = "Flagged Fake";
+          state.traceStep = 0;
+          addLog("FLAG_FAKE", "Logged #" + job.id + " (" + job.company + ") to feedback_evals.jsonl for trust recalibration.");
+          renderTriage();
+        });
+        buttons.push(flagBtn);
+
+        row.replaceChildren(...buttons);
+      }
+
+      function renderTrace() {
+        const elTrace = document.getElementById("edge-trace");
+        const steps = [
+          { num: 1, title: "1. Edge Proxy", desc: state.traceStep >= 1 ? "Ed25519 Verified · 38ms ACK" : "Awaiting button click" },
+          { num: 2, title: "2. Modal ASGI", desc: state.traceStep >= 2 ? "spawn.aio() queued" : "Idle (10s scaledown)" },
+          { num: 3, title: "3. Volume SQLite", desc: state.traceStep >= 3 ? "DB + CRM committed" : "journal_mode=DELETE" },
+          { num: 4, title: "4. ATS PDF 1.4", desc: state.traceStep >= 4 ? "4,140 B CV attached" : "Pure-Python renderer" }
+        ];
+        const nodes = steps.map((s) => {
+          const cls = state.traceStep > s.num || (state.traceStep === 4 && s.num === 4)
+            ? "trace-step done"
+            : state.traceStep === s.num
+              ? "trace-step active"
+              : "trace-step";
+          const box = el("div", { class: cls });
+          box.appendChild(el("div", { class: "trace-step-label" }, s.title));
+          box.appendChild(el("div", { class: "trace-step-val" }, s.desc));
+          return box;
+        });
+        elTrace.replaceChildren(...nodes);
+      }
+
+      function renderPdfPreview(job) {
+        const paper = document.getElementById("pdf-preview");
+        const targetJob = job.inDigest ? job : JOBS[0];
+        document.getElementById("pdf-panel-title").textContent =
+          "Tailored ATS CV Preview — " + targetJob.company;
+
+        const bullets = targetJob.bullets.length ? targetJob.bullets : JOBS[0].bullets;
+        const nodes = [
+          el("div", { class: "pdf-name" }, "Alex Mercer (Synthetic Demo)"),
+          el("div", { class: "pdf-target" }, "Target Role: " + targetJob.title + " - " + targetJob.company),
+          el("div", { class: "pdf-contact" }, "Remote (UTC+0) | alex.mercer@example.com | +00-000-000-0000"),
+          el("div", { class: "pdf-section-title" }, "Tailored Impact Highlights (Claim-Grounded)"),
+        ];
+
+        const ul1 = el("ul", { class: "pdf-list" });
+        bullets.forEach((b) => ul1.appendChild(el("li", null, b)));
+        nodes.push(ul1);
+
+        nodes.push(el("div", { class: "pdf-section-title" }, "Core Technical Skills"));
+        nodes.push(el("div", { style: "font-size:11.5px;color:#1e293b;" }, "Python, SQL, pandas, NumPy, scikit-learn, XGBoost, LightGBM, PyTorch, Transformers, sentence-transformers, RAG, FastAPI, Docker, Git"));
+
+        nodes.push(el("div", { class: "pdf-section-title" }, "Experience & Selected Projects"));
+        const ul2 = el("ul", { class: "pdf-list" });
+        ul2.appendChild(el("li", null, "System / Telemetry Analyst — Example Company: Monitored distributed RMS telemetry across 120 field sites and reduced alarm triage overhead."));
+        ul2.appendChild(el("li", null, "Two-Stage Semantic Recommender: MiniLM bi-encoder + cross-encoder reranking deployed with FastAPI (89% hit rate@10 across 239 queries)."));
+        nodes.push(ul2);
+
+        nodes.push(el("div", { class: "pdf-section-title" }, "Education"));
+        const ul3 = el("ul", { class: "pdf-list" });
+        ul3.appendChild(el("li", null, "Master of Information Technology (AI) — University Name (In progress)"));
+        ul3.appendChild(el("li", null, "BSc — University Name (Completed)"));
+        nodes.push(ul3);
+
+        paper.replaceChildren(...nodes);
+      }
+
+      function renderLogs() {
+        const container = document.getElementById("activity-log");
+        const nodes = state.logs.map((entry) => {
+          const box = el("div", { class: "log-entry" });
+          const head = el("div", { class: "log-entry-head" });
+          head.appendChild(el("span", null, entry.tag));
+          head.appendChild(el("span", null, entry.ts));
+          box.appendChild(head);
+          box.appendChild(el("div", null, entry.msg));
+          return box;
+        });
+        container.replaceChildren(...nodes);
+      }
+
+      function renderTriage() {
+        renderFilters();
+        renderQueue();
+        const job = JOBS.find((j) => j.id === state.selectedJobId) || JOBS[0];
+        renderEmbed(job);
+        renderActions(job);
+        renderTrace();
+        renderPdfPreview(job);
+        renderLogs();
+      }
+
+      // Tab 2: Claim-Grounding Simulator
+      function renderGrounding() {
+        const bar = document.getElementById("grounding-step-bar");
+        const body = document.getElementById("grounding-trace-body");
+        const steps = [
+          { idx: 0, label: "1. Attempt 1 (Hallucinated 94%)" },
+          { idx: 1, label: "2. Deterministic Gate Rejects" },
+          { idx: 2, label: "3. Attempt 2 (Verified Retry)" }
+        ];
+
+        const btns = steps.map((s) => {
+          const b = el("button", { type: "button", class: "ctrl-btn" + (state.groundingStep === s.idx ? " active" : "") }, s.label);
+          b.addEventListener("click", () => {
+            state.groundingStep = s.idx;
+            renderGrounding();
+          });
+          return b;
+        });
+
+        const playBtn = el("button", { type: "button", class: "ctrl-btn" }, "Play Sequence");
+        playBtn.addEventListener("click", () => {
+          state.groundingStep = 0;
+          renderGrounding();
+          setTimeout(() => { state.groundingStep = 1; renderGrounding(); }, 650);
+          setTimeout(() => { state.groundingStep = 2; renderGrounding(); }, 1400);
+        });
+        btns.push(playBtn);
+        bar.replaceChildren(...btns);
+
+        const blocks = [];
+        if (state.groundingStep === 0) {
+          blocks.push(el("div", { class: "badge badge-caution", style: "width:fit-content;" }, "LLM Draft Attempt 1 — Helios Grid Telemetry"));
+          blocks.push(el("div", { style: "padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;" },
+            '• "Monitored distributed remote monitoring system (RMS) IoT telemetry across 120 field sites and cut unplanned downtime by 94%."'));
+          blocks.push(el("div", { class: "small muted mono" }, 'source_claim_ids: ["work_telemetry_01"] -> awaiting deterministic verifier...'));
+        } else if (state.groundingStep === 1) {
+          blocks.push(el("div", { class: "badge badge-scam", style: "width:fit-content;" }, "Grounding Violation Detected (grounding_retries = 1)"));
+          blocks.push(el("div", { style: "padding:10px 12px;background:rgba(231,76,60,0.1);border:1px solid rgba(231,76,60,0.4);border-radius:6px;", class: "mono small" },
+            "Violation: Number '94%' not found in cited claims ['work_telemetry_01']. Allowed tokens: ['120', '2.5', '30%']."));
+          blocks.push(el("div", { class: "small muted" }, "TailorAgent injects exact violation feedback into Attempt 2 prompt and strips unverified drafts."));
+        } else {
+          blocks.push(el("div", { class: "badge badge-path-a", style: "width:fit-content;" }, "Attempt 2 Passed — 0 Fabrications"));
+          blocks.push(el("div", { style: "padding:10px 12px;background:rgba(46,204,113,0.08);border:1px solid rgba(46,204,113,0.4);border-radius:6px;" },
+            '• "Monitored distributed remote monitoring system (RMS) IoT telemetry across 120 field sites over 2.5 years and reduced alarm triage overhead by 30%."'));
+          blocks.push(el("div", { class: "small mono", style: "color:#6ee7a0;" }, "Final audit across 4 drafts / 9 bullets: fabrication_count = 0, passed = true."));
+        }
+        body.replaceChildren(...blocks);
+
+        document.getElementById("source-claim-text").textContent = SOURCE_CLAIM.text;
+        const allowed = (SOURCE_CLAIM.text.match(NUMBER_RE) || []);
+        const allowedRow = document.getElementById("allowed-tokens-row");
+        allowedRow.replaceChildren(...allowed.map((t) => el("span", { class: "token-pill token-ok" }, t)));
+        evaluateCustomBullet();
+      }
+
+      function evaluateCustomBullet() {
+        const input = document.getElementById("custom-bullet-input");
+        const allowedSet = new Set(SOURCE_CLAIM.text.match(NUMBER_RE) || []);
+        const found = input.value.match(NUMBER_RE) || [];
+        const tokensRow = document.getElementById("custom-tokens-row");
+        const verdictPill = document.getElementById("custom-verdict-pill");
+        const msgEl = document.getElementById("custom-violation-msg");
+
+        const bad = [];
+        const pills = found.map((tok) => {
+          const ok = allowedSet.has(tok);
+          if (!ok) bad.push(tok);
+          return el("span", { class: "token-pill " + (ok ? "token-ok" : "token-bad") }, tok + (ok ? " OK" : " INVENTED"));
+        });
+
+        if (!pills.length) {
+          pills.push(el("span", { class: "small muted" }, "No numeric tokens in bullet."));
+        }
+        tokensRow.replaceChildren(...pills);
+
+        if (bad.length) {
+          verdictPill.className = "badge badge-scam";
+          verdictPill.textContent = "REJECTED (" + bad.length + " violation)";
+          msgEl.style.color = "#f5948a";
+          msgEl.textContent = "Number(s) " + bad.join(", ") + " not found in cited claim ['work_telemetry_01'].";
+        } else {
+          verdictPill.className = "badge badge-path-a";
+          verdictPill.textContent = "PASSED (0 fabrications)";
+          msgEl.style.color = "#6ee7a0";
+          msgEl.textContent = "All numeric tokens match verified source claims verbatim.";
+        }
+      }
+
+      document.getElementById("custom-bullet-input").addEventListener("input", evaluateCustomBullet);
+
+      // Tab 3: Pipeline & Privacy Boundary
+      function renderFunnel() {
+        const rail = document.getElementById("funnel-rail");
+        const nodes = STAGES.map((st) => {
+          const btn = el("button", { type: "button", class: "funnel-node" + (st.id === state.activeStageId ? " active" : "") });
+          btn.appendChild(el("span", { class: "mono small muted" }, st.short));
+          btn.appendChild(el("strong", { style: "font-size:13px;" }, st.name));
+          btn.addEventListener("click", () => {
+            state.activeStageId = st.id;
+            renderFunnel();
+          });
+          return btn;
+        });
+        rail.replaceChildren(...nodes);
+
+        const active = STAGES.find((s) => s.id === state.activeStageId) || STAGES[0];
+        document.getElementById("stage-detail-title").textContent = active.short + " — " + active.name;
+        document.getElementById("stage-compute-badge").textContent = active.tier;
+        const body = document.getElementById("stage-detail-body");
+        const kv = el("div", { class: "kv-grid" });
+        [
+          ["Compute Tier", active.tier],
+          ["Inputs", active.inputs],
+          ["Outputs", active.outputs],
+          ["Safety Invariant", active.invariant]
+        ].forEach(([k, v]) => {
+          kv.appendChild(el("span", { class: "kv-key" }, k));
+          kv.appendChild(el("span", null, v));
+        });
+        body.replaceChildren(kv);
+      }
+
+      // Tab 4: Eval Scorecard & GPU Calculator
+      function renderEvals() {
+        const toggle = document.getElementById("eval-mode-toggle");
+        const modes = [
+          { id: "live", label: "Live Modal L4" },
+          { id: "dry", label: "Dry-Run Baseline" }
+        ];
+        toggle.replaceChildren(...modes.map((m) => {
+          const b = el("button", { type: "button", class: "ctrl-btn" + (state.evalMode === m.id ? " active" : "") }, m.label);
+          b.addEventListener("click", () => {
+            state.evalMode = m.id;
+            renderEvals();
+          });
+          return b;
+        }));
+
+        const data = EVAL_RUNS[state.evalMode];
+        const tbody = document.getElementById("eval-table-body");
+        const trs = data.rows.map((r) => {
+          const tr = el("tr");
+          tr.appendChild(el("td", null, r.metric));
+          tr.appendChild(el("td", { class: "mono small muted" }, r.gate));
+          const valTd = el("td");
+          valTd.appendChild(el("div", { class: "mono small" }, r.value));
+          const track = el("div", { class: "meter-track", style: "margin-top:5px;" });
+          track.appendChild(el("div", { class: "meter-fill", style: "width:" + r.pct + "%;" }));
+          valTd.appendChild(track);
+          tr.appendChild(valTd);
+          const statusTd = el("td");
+          statusTd.appendChild(el("span", { class: "badge badge-path-a" }, r.ok ? "PASS" : "FAIL"));
+          tr.appendChild(statusTd);
+          return tr;
+        });
+        tbody.replaceChildren(...trs);
+      }
+
+      function updateCostCalc() {
+        const slider = document.getElementById("daily-jobs-slider");
+        const jobsPerDay = Number(slider.value);
+        const avgS = 3.6555;
+        const rate = 0.80;
+        const hours = (avgS * jobsPerDay * 30) / 3600;
+        const cost = hours * rate;
+        document.getElementById("daily-jobs-val").textContent = jobsPerDay + " jobs/day";
+        document.getElementById("calc-gpu-hours").textContent = hours.toFixed(2) + " hrs";
+        document.getElementById("calc-monthly-cost").textContent = "$" + cost.toFixed(2) + " / mo";
+        document.getElementById("calc-formula").textContent =
+          "(" + avgS + "s × " + jobsPerDay + "/day × 30d) / 3600 × $0.80/hr = $" + cost.toFixed(4);
+      }
+
+      document.getElementById("daily-jobs-slider").addEventListener("input", updateCostCalc);
+
+      // Initial render
+      renderTriage();
+      renderGrounding();
+      renderFunnel();
+      renderEvals();
+      updateCostCalc();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,133 @@
+{
+  "benchmark_suite": "golden_jobs_v1 + grounding_cases_v1",
+  "dataset_composition": {
+    "golden_jobs_total": 75,
+    "legit": 58,
+    "scam": 10,
+    "ghost": 7,
+    "grounding_stress_cases": 10
+  },
+  "quality_gates": {
+    "json_validity_min": 0.99,
+    "scam_recall_min": 0.9,
+    "legit_preservation_min": 0.9,
+    "fit_spearman_min": 0.6,
+    "grounding_fabrications_max": 0
+  },
+  "runs": [
+    {
+      "label": "dry-run-baseline",
+      "model_name": "mock-stage2-dry-run",
+      "prompt_version": "v1",
+      "mode": "dry-run",
+      "all_passed": true,
+      "metrics": {
+        "json_validity": {
+          "valid_count": 160,
+          "total": 160,
+          "rate": 1.0,
+          "passed": true,
+          "breakdown": {
+            "trust": 1.0,
+            "fit": 1.0,
+            "grounding": 1.0
+          }
+        },
+        "trust": {
+          "scam_total": 10,
+          "scam_caught": 10,
+          "scam_recall": 1.0,
+          "scam_recall_passed": true,
+          "ghost_total": 7,
+          "ghost_caught": 7,
+          "ghost_recall": 1.0,
+          "legit_total": 58,
+          "legit_preserved": 58,
+          "legit_preservation": 1.0,
+          "legit_preservation_passed": true,
+          "passed": true
+        },
+        "fit_ranking": {
+          "n_legit_scored": 58,
+          "spearman_rho": 0.8212,
+          "p_value": 0.0,
+          "passed": true
+        },
+        "grounding": {
+          "total_drafts": 10,
+          "total_bullets": 20,
+          "fabrication_count": 0,
+          "passed": true
+        },
+        "cost_latency": {
+          "jobs_evaluated": 75,
+          "avg_seconds_per_job": 0.0027,
+          "total_gpu_seconds": 0.0,
+          "projected_monthly_l4_cost_usd": 0.0,
+          "assumptions": {
+            "jobs_per_day": 50,
+            "days_per_month": 30,
+            "gpu_hourly_rate_usd": 0.8
+          }
+        }
+      }
+    },
+    {
+      "label": "live-modal-l4-vllm",
+      "model_name": "Qwen/Qwen2.5-14B-Instruct-AWQ",
+      "prompt_version": "v1",
+      "mode": "live",
+      "all_passed": true,
+      "metrics": {
+        "json_validity": {
+          "valid_count": 160,
+          "total": 160,
+          "rate": 1.0,
+          "passed": true,
+          "breakdown": {
+            "trust": 1.0,
+            "fit": 1.0,
+            "grounding": 1.0
+          }
+        },
+        "trust": {
+          "scam_total": 10,
+          "scam_caught": 10,
+          "scam_recall": 1.0,
+          "scam_recall_passed": true,
+          "ghost_total": 7,
+          "ghost_caught": 6,
+          "ghost_recall": 0.8571,
+          "legit_total": 58,
+          "legit_preserved": 58,
+          "legit_preservation": 1.0,
+          "legit_preservation_passed": true,
+          "passed": true
+        },
+        "fit_ranking": {
+          "n_legit_scored": 58,
+          "spearman_rho": 0.7905,
+          "p_value": 0.0,
+          "passed": true
+        },
+        "grounding": {
+          "total_drafts": 10,
+          "total_bullets": 22,
+          "fabrication_count": 0,
+          "passed": true
+        },
+        "cost_latency": {
+          "jobs_evaluated": 75,
+          "avg_seconds_per_job": 3.6555,
+          "total_gpu_seconds": 274.1619,
+          "projected_monthly_l4_cost_usd": 1.2185,
+          "assumptions": {
+            "jobs_per_day": 50,
+            "days_per_month": 30,
+            "gpu_hourly_rate_usd": 0.8
+          }
+        }
+      }
+    }
+  ]
+}

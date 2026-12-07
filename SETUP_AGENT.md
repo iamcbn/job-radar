@@ -21,6 +21,11 @@ You are setting up **Job Radar** for the user. Follow this protocol so the user 
 
 Execute these steps in order:
 
+### 0. Clone the Repository (If Not Already Inside It)
+```bash
+git clone https://github.com/iamcbn/job-radar.git && cd job-radar
+```
+
 ### 1. Install Dependencies & Initialize Workspace
 Run in the repository root:
 ```bash

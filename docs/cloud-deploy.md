@@ -6,10 +6,11 @@ Duplicate the full 24/7 serverless setup: **Modal scheduled crons**, **scale-to-
 
 ## 1. Easiest Setup: 1 Prompt (AI-Automated)
 
-Open this repository in **Antigravity**, **Claude Code**, **Cursor**, or **Codex** and paste:
+Open **Antigravity**, **Claude Code**, **Cursor**, or **Codex**, click the copy icon below, and paste:
 
-> **Set up Job Radar on 24/7 Cloud Autopilot following `SETUP_AGENT.md` (Mode 2).**
-> Set up my local profile first, then automate the Modal + Discord + Cloudflare Worker deployment and only pause when you need me to log in or paste a token.
+```text
+Clone https://github.com/iamcbn/job-radar (or use the current folder if already cloned), read SETUP_AGENT.md, and set up Job Radar on 24/7 Cloud Autopilot (Mode 2) for me. Set up my local profile first, then deploy Modal + Discord + Cloudflare and only pause when I need to log in or paste a token.
+```
 
 The AI will configure your profile, guide you through creating the Discord bot, write tokens into gitignored `.env`, sync Modal secrets via `python -m scripts.bootstrap configure-secrets --apply` (never echoing secret values), deploy vLLM + Modal crons, and deploy the Cloudflare Worker edge proxy.
 

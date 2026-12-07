@@ -6,11 +6,11 @@ Run Job Radar directly inside **Antigravity**, **Claude Code**, **Claude Desktop
 
 ## 1. Easiest Setup: 1 Prompt (No Manual Config)
 
-Open this repository in your AI coding assistant and paste:
+Open **Antigravity**, **Claude Code**, **Cursor**, or **Codex**, click the copy icon below, and paste:
 
-> **Set up Job Radar for me following `SETUP_AGENT.md` (Mode 1: Local).**
-> Here is my resume file: `<path/to/your_resume.pdf>` *(or ask me 3 quick questions about my background)*.
-> Do the installation, MCP wiring, profile setup, and first job scan automatically, then show me my best matches.
+```text
+Clone https://github.com/iamcbn/job-radar (or use the current folder if already cloned), read SETUP_AGENT.md, and set up Job Radar in Mode 1 (Local) for me automatically. Here is my resume file: <path/to/your_resume.pdf> (or ask me 3 quick questions about my background). Handle the installation, MCP wiring, profile setup, and first job scan automatically, then show me my best matches.
+```
 
 Behind the scenes, the AI runs:
 1. `pip install -e .` and `python -m scripts.bootstrap init`

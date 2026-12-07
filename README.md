@@ -27,16 +27,17 @@ Works **free inside Antigravity, Claude, Cursor, or Codex**, or as a **24/7 Disc
 
 ## Get Started in 1 Prompt (No Coding Required)
 
-Open this folder in **Antigravity**, **Claude Code**, **Cursor**, **Windsurf**, or **Codex** and paste **one** prompt below. The AI reads [SETUP_AGENT.md](SETUP_AGENT.md), installs everything, connects MCP, parses your resume, configures your job filters, and shows your first matches.
+Open **Antigravity**, **Claude Code**, **Cursor**, **Windsurf**, or **Codex**, click the copy icon on one prompt below, and paste it in (no manual cloning or setup needed). The AI clones this repo, reads [SETUP_AGENT.md](SETUP_AGENT.md), installs everything, connects MCP, parses your resume, and shows your first matches.
 
 ### Free Local Mode (Recommended)
-> **Set up Job Radar for me following `SETUP_AGENT.md` (Mode 1: Local).**
-> Here is my resume file: `<path/to/your_resume.pdf>` *(or ask me 3 quick questions about my background)*.
-> Handle the installation, MCP wiring, profile setup, and first job scan automatically, then show me my best matches.
+```text
+Clone https://github.com/iamcbn/job-radar (or use the current folder if already cloned), read SETUP_AGENT.md, and set up Job Radar in Mode 1 (Local) for me automatically. Here is my resume file: <path/to/your_resume.pdf> (or ask me 3 quick questions about my background). Handle the installation, MCP wiring, profile setup, and first job scan automatically, then show me my best matches.
+```
 
 ### 24/7 Autopilot with Daily Discord Digests
-> **Set up Job Radar on 24/7 Cloud Autopilot following `SETUP_AGENT.md` (Mode 2).**
-> Set up my local profile first, then deploy Modal + Discord + Cloudflare for me and only pause when I need to log in or paste a token.
+```text
+Clone https://github.com/iamcbn/job-radar (or use the current folder if already cloned), read SETUP_AGENT.md, and set up Job Radar on 24/7 Cloud Autopilot (Mode 2) for me. Set up my local profile first, then deploy Modal + Discord + Cloudflare and only pause when I need to log in or paste a token.
+```
 
 ### Everyday Prompts
 - *"Find my best new jobs today and tell me which ones are worth applying to."* *(MCP prompt: `daily_job_hunt`)*

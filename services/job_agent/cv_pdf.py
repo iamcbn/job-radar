@@ -526,7 +526,8 @@ class _PdfCanvas:
         objects[3] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
         objects[4] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>"
 
-        info_parts: list[str] = ["/Creator (job-radar)"]
+        creator = author or "job-radar"
+        info_parts: list[str] = [f"/Creator ({_pdf_escape(creator)})"]
         if title:
             info_parts.append(f"/Title ({_pdf_escape(title)})")
         if author:

@@ -127,6 +127,32 @@ _OFF_DOMAIN_BIO_RE = re.compile(
     r"\b(?:biochem(?:istry|ist)?|wet\s*lab|molecular\s+biology)\b",
     re.IGNORECASE,
 )
+_NON_ENGLISH_WORDS_RE = re.compile(
+    r"\b(?:ich|und|für|meine[rnms]?|sehr|freue|mich|ihre[rnm]?|bewerbung|zusammenzuarbeiten|"
+    r"dass|sowie|durch|bei|nicht|sondern|auch|diese[rsmn]?|haben|habe|werden|wurde|vielen|"
+    r"gelegenheit|erfahrungen?|entwicklung|kenntnisse|nous|vous|avec|pour|dans|cette|sont|"
+    r"très|candidature|poste|entreprise|para|como|esta|este|muy|puesto|empresa|solicitud|gracias)\b",
+    re.IGNORECASE,
+)
+
+
+def _candidate_language(profile: Mapping[str, Any]) -> str:
+    return str(profile.get("language") or profile.get("preferred_language") or "English").strip() or "English"
+
+
+def _check_language_violations(
+    text: str,
+    profile: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    lang = _candidate_language(profile)
+    if lang.lower().startswith("en") and len(_NON_ENGLISH_WORDS_RE.findall(text or "")) >= 3:
+        return [
+            {
+                "type": "wrong_language",
+                "detail": f"Output is not in {lang}. Write the entire response strictly in {lang}, even when the JD is in another language.",
+            }
+        ]
+    return []
 
 
 def _is_bio_jd(job: Mapping[str, Any]) -> bool:
@@ -232,8 +258,10 @@ def build_tailor_messages(
             f"number/percentage strictly verbatim from cited claims:\n{retry_feedback}"
         )
 
+    lang = _candidate_language(profile)
     system = (
         "Generate a grounded application pack in JSON matching the schema.\n"
+        f"- LANGUAGE RULE: Write ALL output text strictly in {lang}, even if the job description is in another language.\n"
         "1. bullets: 3-5 tailored CV bullets grounded strictly in Verified candidate claims.\n"
         "   - Every source_claim_ids entry MUST be an exact id from the verified claims list.\n"
         "   - Zero-fabrication number rule: NEVER write any digit, number, or percentage (0-9, %) "
@@ -268,6 +296,14 @@ def validate_tailor_output(
     cleaned_outreach = _clean_claim_id_leaks(app_draft.outreach_message)
     cleaned_summary = _clean_claim_id_leaks(app_draft.tailored_summary)
     valid_bullets, bullet_violations = filter_grounded_bullets(cleaned_bullets, profile)
+    lang_valid_bullets: list[GroundedBullet] = []
+    for idx, b in enumerate(valid_bullets):
+        lv = _check_language_violations(b.text, profile)
+        if lv:
+            bullet_violations.extend({**v, "bullet_index": idx} for v in lv)
+        else:
+            lang_valid_bullets.append(b)
+    valid_bullets = lang_valid_bullets
     allowed_ctx = f"{job.get('company', '')} {job.get('title', '')}"
     outreach_violations = check_outreach_grounding(
         cleaned_outreach,
@@ -275,6 +311,7 @@ def validate_tailor_output(
         profile,
         allowed_context_text=allowed_ctx,
     )
+    outreach_violations.extend(_check_language_violations(cleaned_outreach, profile))
     summary_ctx = f"{allowed_ctx} {_clean_text(str(job.get('description') or ''))[:1000]}"
     summary_violations = (
         check_outreach_grounding(cleaned_summary, [], profile, allowed_context_text=summary_ctx)
@@ -283,6 +320,7 @@ def validate_tailor_output(
     )
     if cleaned_summary:
         summary_violations.extend(_check_off_domain_violations(cleaned_summary, job, profile))
+        summary_violations.extend(_check_language_violations(cleaned_summary, profile))
     return valid_bullets, cleaned_outreach, cleaned_summary, bullet_violations, outreach_violations, summary_violations
 
 
@@ -523,8 +561,10 @@ async def generate_cover_letter_with_grounding(
     profile_ctx, claims_list = _filter_profile_for_jd(job, profile)
     allowed_ctx = f"{company} {title} {display_loc} {clean_desc[:1000]}"
 
+    lang = _candidate_language(profile)
     system = (
         "Write a tailored, professional cover letter in strict JSON matching CoverLetterDraft.\n"
+        f"- LANGUAGE RULE: Write ALL output text (greeting, paragraphs, closing) strictly in {lang}, even if the job description is in another language.\n"
         "- Ground the letter strictly in the candidate's CV/profile experience, projects, skills, and the job description.\n"
         "- Write 3 concise, high-signal paragraphs (~220-320 words total):\n"
         "  1. Why this specific role/company and how the candidate's core background (and most relevant degree from education when appropriate) fits the JD.\n"
@@ -584,6 +624,7 @@ async def generate_cover_letter_with_grounding(
                 allowed_context_text=allowed_ctx,
             )
             violations.extend(_check_off_domain_violations(joined, job, profile))
+            violations.extend(_check_language_violations(joined, profile))
             if len(paragraphs) < 2:
                 violations.append({"type": "too_short", "detail": "Provide 2-4 non-empty paragraphs."})
 
@@ -674,8 +715,10 @@ async def generate_tailored_summary_with_grounding(
     clean_desc = _clean_text(str(job.get("description") or ""))[:2500]
     allowed_ctx = f"{company} {title} {display_loc} {clean_desc[:1000]}"
 
+    lang = _candidate_language(profile)
     system = (
         "Write a concise 2-3 sentence CV Professional Summary tailored to this JD in strict JSON matching TailoredSummaryDraft.\n"
+        f"- LANGUAGE RULE: Write tailored_summary strictly in {lang}, even if the job description is in another language.\n"
         "- Ground strictly in Candidate Profile and Verified candidate claims.\n"
         "- STRICT ZERO-FABRICATION NUMBER RULE: NEVER write any digit, number, or percentage (0-9, %) "
         "unless that exact token appears verbatim in Verified candidate claims or the job description/title/company.\n"
@@ -727,6 +770,7 @@ async def generate_tailored_summary_with_grounding(
                 allowed_context_text=allowed_ctx,
             )
             violations.extend(_check_off_domain_violations(summary_text, job, profile))
+            violations.extend(_check_language_violations(summary_text, profile))
             if not violations and summary_text:
                 return summary_text
             if attempt == 0:

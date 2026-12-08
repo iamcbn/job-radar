@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import urlparse
 
 import httpx
+from pydantic import ValidationError
 from pypdf import PdfReader
 
 from services.job_agent.discord_bot.digest import send_discord_text
@@ -748,26 +749,45 @@ def _build_profile_messages(
     resume_text: str,
     github_summary: str,
     portfolio_text: str,
+    *,
+    parsed_cv: Mapping[str, Any] | None = None,
 ) -> list[dict[str, str]]:
+    parsed = parsed_cv or {}
+    already_parsed = [
+        k for k in ("skill_groups", "experience", "education", "leadership", "certifications")
+        if parsed.get(k)
+    ]
+    compact_old = {
+        "candidate_summary": str(old_profile.get("candidate_summary") or "")[:400],
+        "skills": list(old_profile.get("skills") or [])[:25],
+        "project_names": [
+            str(p.get("name") or "")
+            for p in (old_profile.get("projects") or [])
+            if isinstance(p, Mapping) and p.get("name")
+        ][:15],
+        "positioning_tiers": list(old_profile.get("positioning_tiers") or [])[:5],
+    }
+    omit_hint = (
+        f"- Sections already parsed deterministically ({', '.join(already_parsed)}) may be returned empty ([] or {{}}) to keep output concise.\n"
+        if already_parsed
+        else ""
+    )
     system = (
         "Compare the candidate's existing profile.json against their resume, GitHub repos, and portfolio site. "
-        "Return strict JSON matching ProfileUpdateDraft.\n"
+        "Return strict compact JSON matching ProfileUpdateDraft.\n"
         "- Extract name, email, and location explicitly shown in the resume or existing profile (never leave name blank if shown). Leave phone empty; never store phone numbers.\n"
-        "- Populate skill_groups (category -> list of skills), experience (with role, company, period, scope, highlights), "
-        "projects (preserving entries from the resume, GitHub repos, and portfolio site with name, summary, stack, highlights, and verbatim repo/live-demo URLs in links), "
-        "leadership, education (with degree, institution, status, details), "
-        "and certifications faithfully without dropping or merging entries.\n"
+        "- Populate skill_groups, experience, projects (with verbatim repo/live-demo URLs in links and 1-sentence summaries), leadership, education, and certifications without inventing entries.\n"
+        f"{omit_hint}"
         "- Do NOT include skill category labels as items in the flat skills list.\n"
-        "- Zero-fabrication rule: ONLY create claims with exact metrics/numbers that appear verbatim in the resume, "
-        "GitHub summary, portfolio text, or existing profile. Never invent percentages, years, or counts. Ignore any [REPLACE: ...] placeholders.\n"
+        "- Zero-fabrication rule: ONLY create claims (at most 15 high-signal concise claims) with exact metrics/numbers verbatim from the inputs. Never invent percentages, years, or counts. Ignore any [REPLACE: ...] placeholders.\n"
         "- Keep claim IDs concise and snake_case (e.g. work_telemetry_01, proj_iot_01).\n"
         "- In diff_notes, list short plain-English bullets summarizing what changed vs the existing profile."
     )
     user = (
-        f"Existing profile.json:\n{json.dumps(old_profile, ensure_ascii=False)[:8000]}\n\n"
-        f"Resume text:\n{resume_text or '(none provided)'}\n\n"
-        f"GitHub repositories:\n{github_summary or '(none provided)'}\n\n"
-        f"Portfolio website text:\n{portfolio_text or '(none provided)'}"
+        f"Existing profile summary:\n{json.dumps(compact_old, ensure_ascii=False)[:2000]}\n\n"
+        f"Resume text:\n{(resume_text or '(none provided)')[:7000]}\n\n"
+        f"GitHub repositories:\n{(github_summary or '(none provided)')[:2500]}\n\n"
+        f"Portfolio website text:\n{(portfolio_text or '(none provided)')[:2500]}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
@@ -949,6 +969,7 @@ async def sync_profile_from_discord(
             if "qwen3" in resolved_model.lower()
             else None
         )
+        draft: ProfileUpdateDraft | None = None
         owns_llm = llm_client is None
         llm = llm_client or PrivateLLMClient(
             base_url=src_env.get("PRIVATE_LLM_URL") or src_env.get("OPENAI_BASE_URL"),
@@ -957,13 +978,32 @@ async def sync_profile_from_discord(
         try:
             raw = await llm.complete_json(
                 model=resolved_model,
-                messages=_build_profile_messages(old_profile, resume_text, github_summary, portfolio_text),
+                messages=_build_profile_messages(
+                    old_profile,
+                    resume_text,
+                    github_summary,
+                    portfolio_text,
+                    parsed_cv=parsed_cv,
+                ),
                 schema=ProfileUpdateDraft,
                 temperature=0.0,
-                max_tokens=4096,
+                max_tokens=3072,
                 extra_body=extra_body,
             )
             draft = ProfileUpdateDraft.model_validate_json(raw)
+        except (ValidationError, ValueError, Exception) as exc:
+            has_deterministic = bool(
+                parsed_cv.get("skills")
+                or parsed_cv.get("experience")
+                or parsed_cv.get("projects")
+                or github_repos
+            )
+            if not has_deterministic:
+                raise
+            logger.warning(
+                "Profile LLM draft failed (%s); falling back to deterministic CV/GitHub sync.",
+                exc,
+            )
         finally:
             if owns_llm:
                 await llm.aclose()
@@ -972,7 +1012,7 @@ async def sync_profile_from_discord(
         new_profile.pop("phone", None)
         for contact_key in ("name", "email", "location"):
             parsed_val = str(parsed_cv.get(contact_key) or "").strip()
-            draft_val = str(getattr(draft, contact_key, "") or "").strip()
+            draft_val = str(getattr(draft, contact_key, "") or "").strip() if draft else ""
             old_val = str(old_profile.get(contact_key) or "").strip()
             val = parsed_val or draft_val or old_val
             if contact_key == "name" and val:
@@ -980,20 +1020,26 @@ async def sync_profile_from_discord(
             if val:
                 new_profile[contact_key] = val
 
-        clean_summary = str(parsed_cv.get("candidate_summary") or draft.candidate_summary or "").strip()
+        clean_summary = str(
+            parsed_cv.get("candidate_summary")
+            or (draft.candidate_summary if draft else "")
+            or old_profile.get("candidate_summary")
+            or ""
+        ).strip()
 
         merged_skill_groups = (
             parsed_cv.get("skill_groups")
-            or draft.skill_groups
+            or (draft.skill_groups if draft else {})
             or old_profile.get("skill_groups")
             or {}
         )
         category_headings_lower = {str(k).strip().lower() for k in merged_skill_groups} | _SKILL_CATEGORY_HEADINGS
         parsed_skills = list(parsed_cv.get("skills") or [])
+        draft_skills = list(draft.skills) if draft else []
         if parsed_skills:
             merged_skills = list(parsed_skills)
             seen_sk = {s.lower() for s in merged_skills}
-            for s in draft.skills:
+            for s in draft_skills:
                 s_clean = str(s).strip()
                 if s_clean and s_clean.lower() not in seen_sk and s_clean.lower() not in category_headings_lower:
                     seen_sk.add(s_clean.lower())
@@ -1001,16 +1047,16 @@ async def sync_profile_from_discord(
         else:
             merged_skills = [
                 str(s).strip()
-                for s in draft.skills
+                for s in draft_skills
                 if str(s).strip() and str(s).strip().lower() not in category_headings_lower
-            ] or list(draft.skills)
+            ] or draft_skills or list(old_profile.get("skills") or [])
 
         old_skills = {s.lower() for s in old_profile.get("skills", [])}
         added_skills = [s for s in merged_skills if s.lower() not in old_skills]
 
         merged_experience = (
             parsed_cv.get("experience")
-            or [e.model_dump() for e in draft.experience]
+            or ([e.model_dump() for e in draft.experience] if draft else [])
             or old_profile.get("experience")
             or []
         )
@@ -1067,7 +1113,7 @@ async def sync_profile_from_discord(
             entry = {**cp, "links": _safe_links(cp.get("links"), allowed=observed_urls)}
             merged_projects.append(entry)
 
-        for dp_model in draft.projects:
+        for dp_model in (draft.projects if draft else []):
             dp = dp_model.model_dump()
             dp_name = str(dp.get("name") or "").strip()
             dp_key = _proj_key(dp_name)
@@ -1139,28 +1185,29 @@ async def sync_profile_from_discord(
 
         merged_leadership = (
             parsed_cv.get("leadership")
-            or [l.model_dump() for l in draft.leadership]
+            or ([l.model_dump() for l in draft.leadership] if draft else [])
             or old_profile.get("leadership")
             or []
         )
         merged_education = (
             parsed_cv.get("education")
-            or [ed.model_dump() for ed in draft.education]
+            or ([ed.model_dump() for ed in draft.education] if draft else [])
             or old_profile.get("education")
             or []
         )
         merged_certifications = (
             parsed_cv.get("certifications")
-            or list(draft.certifications)
+            or (list(draft.certifications) if draft else [])
             or old_profile.get("certifications")
             or []
         )
+        draft_claims = [c.model_dump() for c in draft.claims] if draft else []
         merged_claims = _merge_claims_with_parsed_cv(
-            [c.model_dump() for c in draft.claims],
+            draft_claims,
             {**parsed_cv, "projects": merged_projects, "education": merged_education},
         )
         if not merged_claims:
-            merged_claims = [c.model_dump() for c in draft.claims]
+            merged_claims = draft_claims or list(old_profile.get("claims") or [])
 
         merged_links = {
             k: v
@@ -1190,7 +1237,7 @@ async def sync_profile_from_discord(
         )
         if parsed_cv.get("section_order"):
             new_profile["cv_section_order"] = parsed_cv["section_order"]
-        if draft.suggested_tiers:
+        if draft and draft.suggested_tiers:
             new_profile["positioning_tiers"] = [t.model_dump() for t in draft.suggested_tiers]
 
         new_ver = save_versioned_profile(p_path, old_profile, new_profile)
@@ -1214,8 +1261,13 @@ async def sync_profile_from_discord(
             ),
             f"Top suggested roles: {', '.join(suggested_roles) or 'unchanged'}",
         ]
-        if draft.diff_notes:
-            summary_lines.append("Changes: " + "; ".join(draft.diff_notes[:4]))
+        diff_notes = (
+            list(draft.diff_notes)
+            if (draft and draft.diff_notes)
+            else ([] if draft else ["Synced deterministically from CV & GitHub (LLM output truncated/unavailable)."])
+        )
+        if diff_notes:
+            summary_lines.append("Changes: " + "; ".join(diff_notes[:4]))
 
         summary_text = "\n".join(summary_lines)
         if post_summary and target_channel:

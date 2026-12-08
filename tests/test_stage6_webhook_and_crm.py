@@ -687,6 +687,7 @@ def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Pat
     cv_reader = PdfReader(io.BytesIO(cv_bytes))
     assert cv_reader.metadata["/Title"] == "Jane Doe - Data Scientist - Melotech"
     assert cv_reader.metadata["/Author"] == "Jane Doe"
+    assert cv_reader.metadata["/Creator"] == "Jane Doe"
     cv_text = "\n".join(p.extract_text() or "" for p in cv_reader.pages)
     assert "Jane Doe" in cv_text
     assert "Data Scientist - Melotech" in cv_text
@@ -798,6 +799,8 @@ def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Pat
     assert letter["grounding_failed"] is False
     cl_reader = PdfReader(io.BytesIO(cl_pdf))
     assert cl_reader.metadata["/Title"] == "Jane Doe - Cover Letter - Data Scientist - Melotech"
+    assert cl_reader.metadata["/Author"] == "Jane Doe"
+    assert cl_reader.metadata["/Creator"] == "Jane Doe"
     cl_text = "\n".join(p.extract_text() or "" for p in cl_reader.pages)
     assert "555-010" not in cl_text
     assert "Remote (EST / EU overlap)" in cl_text
@@ -1521,3 +1524,210 @@ def test_on_demand_tailored_summary_on_approve_and_ask(tmp_path: Path):
     cv_text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(uploaded_pdfs[-1][pdf_start:pdf_end])).pages)
     assert "Master of Information Technology (AI)" in cv_text
     assert "biochemistry" not in cv_text.lower()
+
+
+def test_profile_sync_compact_prompt_and_truncated_json_fallback(tmp_path: Path):
+    from services.job_agent.profile_sync import _build_profile_messages, sync_profile_from_discord
+
+    huge_old = {
+        "profile_version": 2,
+        "candidate_summary": "Data Scientist.",
+        "skills": ["Python", "SQL"],
+        "projects": [
+            {
+                "name": "Media Recommendation System",
+                "links": ["https://stale-hallucinated.streamlit.app"],
+            }
+        ],
+        "claims": [
+            {"id": f"c_{i}", "category": "project", "text": "BLOAT_CLAIM_MARKER " + ("x" * 300)}
+            for i in range(40)
+        ],
+    }
+    msgs = _build_profile_messages(
+        huge_old,
+        "R" * 12000,
+        "G" * 5000,
+        "P" * 5000,
+        parsed_cv={"experience": [{"role": "Analyst"}], "education": [{"degree": "MSc"}]},
+    )
+    total_prompt_chars = sum(len(m["content"]) for m in msgs)
+    assert total_prompt_chars < 15000
+    assert "BLOAT_CLAIM_MARKER" not in msgs[1]["content"]
+    assert "experience, education" in msgs[0]["content"]
+
+    sample_cv = (
+        "JANE DOE\njane@example.com\n\n"
+        "SKILLS\nLanguages & Libraries: Python, FastAPI\n\n"
+        "PROJECTS\n"
+        "Media Recommendation System\n"
+        "Stack: Python, FastAPI\n"
+        "- Built two-stage neural retrieval pipeline.\n\n"
+        "EDUCATION\n"
+        "Open Tech University | Master of Information Technology (AI)\n"
+        "In View\n"
+    )
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(json.dumps(huge_old), encoding="utf-8")
+
+    def dc_handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "/messages" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "m_trunc_1",
+                        "content": "!profile https://github.com/janedoe",
+                        "attachments": [
+                            {"filename": "cv.txt", "url": "https://cdn.discordapp.com/1/cv.txt", "size": len(sample_cv)}
+                        ],
+                    }
+                ],
+            )
+        if url.startswith("https://cdn.discordapp.com/"):
+            return httpx.Response(200, text=sample_cv)
+        if url.startswith("https://api.github.com/users/janedoe/repos"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "media-recommender",
+                        "description": "Two-stage neural recommender",
+                        "language": "Python",
+                        "topics": ["fastapi"],
+                        "stargazers_count": 3,
+                        "fork": False,
+                        "html_url": "https://github.com/janedoe/media-recommender",
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    def truncated_llm(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{\n"location": "Lagos, ...leep Apnea: 0.90, None:'}}]},
+        )
+
+    async def _run():
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(dc_handler)) as http,
+            PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(truncated_llm)) as llm,
+        ):
+            return await sync_profile_from_discord(
+                profile_path=str(profile_path),
+                llm_client=llm,
+                http_client=http,
+                env={"DISCORD_BOT_TOKEN": "tok", "DISCORD_CHAT_CHANNEL_ID": "c1"},
+                post_summary=False,
+            )
+
+    res = asyncio.run(_run())
+    assert res["updated"] is True
+    assert res["profile_version"] == 3
+    saved = json.loads(profile_path.read_text(encoding="utf-8"))
+    by_name = {p["name"]: p for p in saved["projects"]}
+    assert by_name["Media Recommendation System"]["links"] == []
+    assert by_name["media-recommender"]["links"] == ["https://github.com/janedoe/media-recommender"]
+    assert any(c["category"] == "education" and "Master of Information Technology (AI)" in c["text"] for c in saved["claims"])
+
+
+def test_cover_letter_and_summary_enforce_candidate_language_on_german_jd():
+    from services.job_agent.agents.tailor_agent import (
+        generate_cover_letter_with_grounding,
+        generate_tailored_summary_with_grounding,
+    )
+    from services.job_agent.schemas import CoverLetterDraft, TailoredSummaryDraft
+
+    profile = {
+        "name": "Jane Doe",
+        "skills": ["Python", "FastAPI", "PyTorch"],
+        "education": [{"degree": "Master of Information Technology (AI)", "institution": "Open Tech University"}],
+        "experience": [{"role": "RMS Analyst", "company": "GridWatch", "highlights": ["Built Python automation systems."]}],
+        "projects": [{"name": "Media Recommender", "stack": "Python, FastAPI", "summary": "Two-stage retrieval API."}],
+        "claims": [
+            {"id": "work_grid_01", "category": "experience", "text": "Built Python automation systems at GridWatch."},
+            {"id": "edu_mtu_01", "category": "education", "text": "Master of Information Technology (AI) at Open Tech University."},
+        ],
+    }
+    german_job = {
+        "company": "Tim&Co",
+        "title": "AI Engineer / Full-Stack Developer (m/w/d)",
+        "description": "Wir suchen einen AI Engineer mit Erfahrung in Python, FastAPI und moderner Webentwicklung.",
+    }
+
+    cl_attempts = 0
+    sum_attempts = 0
+    seen_prompts: list[str] = []
+
+    def retry_llm_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal cl_attempts, sum_attempts
+        body = json.loads(req.content.decode("utf-8"))
+        sys_prompt = body["messages"][0]["content"]
+        seen_prompts.append(sys_prompt)
+        if "CoverLetterDraft" in sys_prompt:
+            cl_attempts += 1
+            draft = CoverLetterDraft(
+                greeting="Dear Hiring Team,",
+                paragraphs=[
+                    (
+                        "Ich bin sehr begeistert von der Gelegenheit, als AI Engineer bei Tim & Co zu arbeiten."
+                        if cl_attempts == 1
+                        else "I am excited to apply for the AI Engineer role at Tim&Co with my Master of Information Technology (AI)."
+                    ),
+                    (
+                        "Meine praktische Erfahrung umfasst die Entwicklung von Backendsystemen und KI-gestützten Lösungen."
+                        if cl_attempts == 1
+                        else "At GridWatch, I built Python automation systems and deployed FastAPI services."
+                    ),
+                ],
+                closing="Sincerely,",
+                source_claim_ids=["work_grid_01", "edu_mtu_01"],
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": draft.model_dump_json()}}]})
+        sum_attempts += 1
+        sd = TailoredSummaryDraft(
+            tailored_summary=(
+                "KI-Ingenieur mit Erfahrung für meine Bewerbung und praktische Kenntnisse."
+                if sum_attempts == 1
+                else "AI Engineer pursuing Master of Information Technology (AI) with Python and FastAPI delivery."
+            ),
+            source_claim_ids=["work_grid_01", "edu_mtu_01"],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": sd.model_dump_json()}}]})
+
+    def always_german_handler(_: httpx.Request) -> httpx.Response:
+        draft = CoverLetterDraft(
+            greeting="Sehr geehrte Damen und Herren,",
+            paragraphs=[
+                "Ich bin sehr begeistert von der Gelegenheit und freue mich auf Ihre Rückmeldung.",
+                "Meine Erfahrungen und Kenntnisse für diese Position sind sehr stark.",
+            ],
+            closing="Mit freundlichen Grüßen,",
+            source_claim_ids=["work_grid_01"],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": draft.model_dump_json()}}]})
+
+    async def _run():
+        async with (
+            PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(retry_llm_handler)) as llm1,
+            PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(always_german_handler)) as llm2,
+        ):
+            cl_en = await generate_cover_letter_with_grounding(german_job, profile, llm_client=llm1)
+            sm_en = await generate_tailored_summary_with_grounding(german_job, profile, llm_client=llm1)
+            cl_fb = await generate_cover_letter_with_grounding(german_job, profile, llm_client=llm2)
+            de_profile = {**profile, "language": "German"}
+            cl_de = await generate_cover_letter_with_grounding(german_job, de_profile, llm_client=llm2)
+            return cl_en, sm_en, cl_fb, cl_de
+
+    cl_en, sm_en, cl_fb, cl_de = asyncio.run(_run())
+    assert cl_attempts == 2
+    assert sum_attempts == 2
+    assert any("strictly in English" in p for p in seen_prompts)
+    assert "I am excited to apply" in " ".join(cl_en["paragraphs"])
+    assert "AI Engineer pursuing Master of Information Technology (AI)" in sm_en
+    assert cl_fb["grounding_failed"] is True
+    assert "I am writing to express my interest" in " ".join(cl_fb["paragraphs"])
+    assert cl_de["grounding_failed"] is False
+    assert "Ich bin sehr begeistert" in " ".join(cl_de["paragraphs"])

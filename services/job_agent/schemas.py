@@ -87,6 +87,7 @@ class TailoredApplication(BaseModel):
     outreach_message: str = Field(..., min_length=1)
     outreach_claim_ids: list[str] = Field(default_factory=list)
     linkedin_search_query: str = Field(..., min_length=1)
+    tailored_summary: str = ""
 
 
 class CoverLetterDraft(BaseModel):

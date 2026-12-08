@@ -215,6 +215,7 @@ async def run_daily_pipeline(
                 "bullets": [b.model_dump() for b in tr.bullets],
                 "outreach_message": tr.outreach_message,
                 "linkedin_search_query": tr.linkedin_search_query,
+                "tailored_summary": tr.tailored_summary,
                 "grounding_retries": tr.grounding_retries,
                 "dropped_bullets": tr.dropped_bullets,
                 "grounding_failed": tr.grounding_failed,

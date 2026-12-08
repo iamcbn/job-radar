@@ -33,6 +33,8 @@ _GITHUB_ROOT_RE = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9-]+)/?
 _LINKEDIN_PROFILE_RE = re.compile(r"^https?://(?:[a-z]{2,3}\.)?linkedin\.com/in/[A-Za-z0-9_-]+/?$", re.IGNORECASE)
 _STRIP_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style)[^>]*>.*?</(?:script|style)>", re.IGNORECASE | re.DOTALL)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HREF_RE = re.compile(r"""href=["'](https://[^"'>\s]+)["']""", re.IGNORECASE)
+_ASSET_EXT_RE = re.compile(r"\.(?:css|js|png|jpe?g|svg|ico|woff2?|pdf)(?:[?#].*)?$", re.IGNORECASE)
 _REPLACE_PLACEHOLDER_RE = re.compile(r"\[REPLACE:[^\]]*\]", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{3,4}")
@@ -629,8 +631,15 @@ async def fetch_github_summary(github_url: str, client: httpx.AsyncClient) -> st
         lang = repo.get("language") or ""
         topics = ", ".join(repo.get("topics") or [])
         stars = int(repo.get("stargazers_count") or 0)
+        repo_urls: list[str] = []
+        for raw_u in (repo.get("html_url"), repo.get("homepage")):
+            u = str(raw_u or "").strip()
+            if u and _is_safe_https_url(u) and u not in repo_urls:
+                repo_urls.append(u)
         lines.append(
-            f"- {name} ({lang}, stars={stars}): {desc}" + (f" [topics: {topics}]" if topics else "")
+            f"- {name} ({lang}, stars={stars}): {desc}"
+            + (f" [topics: {topics}]" if topics else "")
+            + (f" [links: {', '.join(repo_urls)}]" if repo_urls else "")
         )
     return "\n".join(lines)[:6000]
 
@@ -643,10 +652,20 @@ async def fetch_portfolio_text(portfolio_url: str, client: httpx.AsyncClient) ->
     resp.raise_for_status()
     if not _is_safe_https_url(str(resp.url)):
         return ""
+    hrefs: list[str] = []
+    for raw_u in _HREF_RE.findall(resp.text):
+        u = html.unescape(raw_u).strip()
+        if _is_safe_https_url(u) and not _ASSET_EXT_RE.search(u) and u not in hrefs:
+            hrefs.append(u)
+            if len(hrefs) >= 20:
+                break
     cleaned = _STRIP_SCRIPT_STYLE_RE.sub(" ", resp.text)
     cleaned = _HTML_TAG_RE.sub(" ", cleaned)
     cleaned = _REPLACE_PLACEHOLDER_RE.sub(" ", html.unescape(cleaned))
-    return " ".join(cleaned.split())[:6000]
+    text = " ".join(cleaned.split())
+    if hrefs:
+        text = f"{text}\nLinks: {', '.join(hrefs)}".strip()
+    return text[:6000]
 
 
 def save_versioned_profile(
@@ -689,7 +708,8 @@ def _build_profile_messages(
         "Return strict JSON matching ProfileUpdateDraft.\n"
         "- Extract name, email, and location explicitly shown in the resume or existing profile (never leave name blank if shown). Leave phone empty; never store phone numbers.\n"
         "- Populate skill_groups (category -> list of skills), experience (with role, company, period, scope, highlights), "
-        "projects (with name, summary, stack, highlights), leadership, education (with degree, institution, status, details), "
+        "projects (preserving entries from the resume, GitHub repos, and portfolio site with name, summary, stack, highlights, and verbatim repo/live-demo URLs in links), "
+        "leadership, education (with degree, institution, status, details), "
         "and certifications faithfully without dropping or merging entries.\n"
         "- Do NOT include skill category labels as items in the flat skills list.\n"
         "- Zero-fabrication rule: ONLY create claims with exact metrics/numbers that appear verbatim in the resume, "
@@ -937,12 +957,53 @@ async def sync_profile_from_discord(
             or old_profile.get("experience")
             or []
         )
-        merged_projects = (
-            parsed_cv.get("projects")
-            or [p.model_dump() for p in draft.projects]
-            or old_profile.get("projects")
-            or []
-        )
+        def _safe_links(raw_links: Any) -> list[str]:
+            out: list[str] = []
+            for raw_u in raw_links or []:
+                u = str(raw_u or "").strip()
+                if u and _is_safe_https_url(u) and u not in out:
+                    out.append(u)
+            return out
+
+        def _proj_key(name: Any) -> str:
+            return re.sub(r"[^a-z0-9]+", "", str(name or "").lower())
+
+        merged_projects: list[dict[str, Any]] = []
+        for cp in parsed_cv.get("projects") or []:
+            entry = {**cp, "links": _safe_links(cp.get("links"))}
+            merged_projects.append(entry)
+
+        for dp_model in draft.projects:
+            dp = dp_model.model_dump()
+            dp_name = str(dp.get("name") or "").strip()
+            dp_key = _proj_key(dp_name)
+            if not dp_name or not dp_key:
+                continue
+            dp_links = _safe_links(dp.get("links"))
+            match = next(
+                (
+                    ep
+                    for ep in merged_projects
+                    if (ek := _proj_key(ep.get("name")))
+                    and (ek == dp_key or (min(len(ek), len(dp_key)) >= 5 and (ek in dp_key or dp_key in ek)))
+                ),
+                None,
+            )
+            if match is not None:
+                match_links = list(match.get("links") or [])
+                for u in dp_links:
+                    if u not in match_links:
+                        match_links.append(u)
+                match["links"] = match_links
+                if not str(match.get("stack") or "").strip() and str(dp.get("stack") or "").strip():
+                    match["stack"] = str(dp["stack"]).strip()
+            else:
+                dp["links"] = dp_links
+                merged_projects.append(dp)
+
+        if not merged_projects:
+            merged_projects = old_profile.get("projects") or []
+
         merged_leadership = (
             parsed_cv.get("leadership")
             or [l.model_dump() for l in draft.leadership]
@@ -963,7 +1024,7 @@ async def sync_profile_from_discord(
         )
         merged_claims = _merge_claims_with_parsed_cv(
             [c.model_dump() for c in draft.claims],
-            parsed_cv,
+            {**parsed_cv, "projects": merged_projects},
         )
         if not merged_claims:
             merged_claims = [c.model_dump() for c in draft.claims]

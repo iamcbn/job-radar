@@ -799,3 +799,261 @@ def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Pat
     assert b"I monitored IoT telemetry across 120 field sites over 2 years." in cl_patch
     assert b"Prepared cover letter for" not in cl_patch
     assert any("RELEVANCE FILTER" in p for p in cl_system_prompts)
+
+
+def test_cv_tailored_summary_project_links_caps_and_github_merge(tmp_path: Path):
+    import io
+    from pypdf import PdfReader
+    from services.job_agent.agents.tailor_agent import tailor_job_with_grounding
+    from services.job_agent.cv_pdf import generate_tailored_cv_pdf
+    from services.job_agent.db import get_job_full, init_db, save_evaluations_and_drafts, upsert_jobs
+    from services.job_agent.profile_sync import sync_profile_from_discord
+    from services.job_agent.schemas import (
+        NormalizedJob,
+        ProfileClaim,
+        ProfileProject,
+        ProfileUpdateDraft,
+        TailoredApplication,
+    )
+
+    profile = {
+        "name": "Jane Doe",
+        "location": "Toronto, Canada",
+        "candidate_summary": "Biochemistry graduate exploring analytics.",
+        "skills": ["Python", "FastAPI", "Anomaly Detection"],
+        "experience": [
+            {
+                "role": "ML Engineer",
+                "company": "GridWatch",
+                "period": "2024 - Present",
+                "highlights": [f"Telemetry highlight {i} for Python FastAPI monitoring." for i in range(1, 8)],
+            }
+        ],
+        "projects": [
+            {
+                "name": "Anomaly Radar",
+                "stack": "Python, FastAPI",
+                "summary": "Python FastAPI anomaly detection pipeline.",
+                "links": ["https://github.com/janedoe/anomaly-radar", "https://radar.example.dev"],
+            },
+            {
+                "name": "RAG Search",
+                "stack": "Python, pgvector",
+                "summary": "Hybrid vector retrieval with Python.",
+                "links": ["https://github.com/janedoe/rag-search"],
+            },
+            {
+                "name": "Telemetry CLI",
+                "stack": "Python",
+                "summary": "Streaming FastAPI telemetry collector.",
+                "links": ["https://github.com/janedoe/telemetry-cli"],
+            },
+            {
+                "name": "Wetlab Assay Tracker",
+                "stack": "Excel",
+                "summary": "Unrelated wetlab bench log.",
+                "links": ["https://github.com/janedoe/wetlab-log"],
+            },
+        ],
+    }
+    pdf_bytes = generate_tailored_cv_pdf(
+        {
+            "job_id": 99,
+            "title": "ML Engineer",
+            "company": "Melotech",
+            "description": "Python FastAPI anomaly detection",
+            "draft": {
+                "tailored_summary": "ML Engineer building Python and FastAPI anomaly detection services.",
+                "bullets": [],
+            },
+        },
+        profile,
+    )
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    text = "\n".join(p.extract_text() or "" for p in reader.pages)
+    assert "ML Engineer building Python and FastAPI anomaly detection services." in text
+    assert "Biochemistry graduate" not in text
+    assert "Anomaly Radar" in text
+    assert "Wetlab Assay Tracker" not in text
+    assert sum(1 for i in range(1, 8) if f"Telemetry highlight {i}" in text) == 5
+    uris = [
+        str(annot.get_object()["/A"]["/URI"])
+        for page in reader.pages
+        for annot in (page.get("/Annots") or [])
+    ]
+    assert "https://github.com/janedoe/anomaly-radar" in uris
+    assert "https://radar.example.dev" in uris
+    assert "https://github.com/janedoe/wetlab-log" not in uris
+
+    sample_cv = (
+        "JANE DOE\njane@example.com\n\n"
+        "PROJECTS\n"
+        "Anime Recommender\n"
+        "- Built two-stage retrieval pipeline.\n"
+    )
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text("{}", encoding="utf-8")
+
+    def dc_handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "/messages" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "m1",
+                        "content": "!profile https://github.com/janedoe https://janedoe.example.dev/",
+                        "attachments": [
+                            {"filename": "cv.txt", "url": "https://cdn.discordapp.com/1/cv.txt", "size": len(sample_cv)}
+                        ],
+                    }
+                ],
+            )
+        if url.startswith("https://cdn.discordapp.com/"):
+            return httpx.Response(200, text=sample_cv)
+        if url.startswith("https://api.github.com/users/janedoe/repos"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "anomaly-radar",
+                        "description": "Real-time anomaly detector",
+                        "language": "Python",
+                        "topics": ["ml"],
+                        "stargazers_count": 5,
+                        "fork": False,
+                        "html_url": "https://github.com/janedoe/anomaly-radar",
+                        "homepage": "https://radar.example.dev",
+                    }
+                ],
+            )
+        if url.startswith("https://janedoe.example.dev/"):
+            return httpx.Response(
+                200,
+                text='<html><body><a href="https://anime.example.dev">Anime Demo</a></body></html>',
+            )
+        return httpx.Response(404)
+
+    def sync_llm(_: httpx.Request) -> httpx.Response:
+        draft = ProfileUpdateDraft(
+            name="Jane Doe",
+            candidate_summary="ML Engineer.",
+            skills=["Python"],
+            projects=[
+                ProfileProject(
+                    name="Anime Recommender",
+                    summary="Two-stage retrieval.",
+                    stack="Python, FastAPI",
+                    links=["https://anime.example.dev"],
+                ),
+                ProfileProject(
+                    name="anomaly-radar",
+                    summary="Real-time anomaly detector.",
+                    stack="Python",
+                    highlights=["Real-time anomaly detector built in Python."],
+                    links=["https://github.com/janedoe/anomaly-radar", "https://radar.example.dev"],
+                ),
+            ],
+            claims=[ProfileClaim(id="c1", category="project", text="Built two-stage retrieval pipeline.")],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": draft.model_dump_json()}}]})
+
+    async def _run_sync():
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(dc_handler)) as http,
+            PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(sync_llm)) as llm,
+        ):
+            return await sync_profile_from_discord(
+                profile_path=str(profile_path), llm_client=llm, http_client=http,
+                env={"DISCORD_BOT_TOKEN": "tok", "DISCORD_CHAT_CHANNEL_ID": "c1"}, post_summary=False,
+            )
+
+    asyncio.run(_run_sync())
+    saved = json.loads(profile_path.read_text(encoding="utf-8"))
+    by_name = {p["name"]: p for p in saved["projects"]}
+    assert "Anime Recommender" in by_name
+    assert "https://anime.example.dev" in by_name["Anime Recommender"]["links"]
+    assert "anomaly-radar" in by_name
+    assert "https://github.com/janedoe/anomaly-radar" in by_name["anomaly-radar"]["links"]
+
+    db_path = str(tmp_path / "tailor_summary.db")
+    init_db(db_path)
+    upsert_jobs(
+        [
+            NormalizedJob(
+                source="remotive",
+                external_id="ts1",
+                url="https://example.com/jobs/1",
+                company="Melotech",
+                title="ML Engineer",
+                location="Remote",
+                is_remote=True,
+                description="Python ML Engineer",
+            )
+        ],
+        db_path=db_path,
+    )
+    job = get_job_full(db_path, 1)
+    assert job is not None
+    tailor_attempts = 0
+
+    def tailor_llm(_: httpx.Request) -> httpx.Response:
+        nonlocal tailor_attempts
+        tailor_attempts += 1
+        bad_or_good = TailoredApplication(
+            bullets=[{"text": "Built two-stage retrieval pipeline.", "source_claim_ids": ["c1"]}],
+            outreach_message="Hi Melotech team, built two-stage retrieval pipeline.",
+            outreach_claim_ids=["c1"],
+            linkedin_search_query='"ML" "Melotech"',
+            tailored_summary=(
+                "ML Engineer with 9 years of experience."
+                if tailor_attempts == 1
+                else "ML Engineer experienced in two-stage retrieval pipelines."
+            ),
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": bad_or_good.model_dump_json()}}]})
+
+    async def _run_tailor():
+        async with PrivateLLMClient(
+            base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(tailor_llm)
+        ) as llm:
+            return await tailor_job_with_grounding(
+                {"id": 1, "company": "Melotech", "title": "ML Engineer", "description": "Python"},
+                saved,
+                None,
+                llm,
+                "m",
+            )
+
+    tr = asyncio.run(_run_tailor())
+    assert tailor_attempts == 2
+    assert tr.grounding_retries == 1
+    assert tr.tailored_summary == "ML Engineer experienced in two-stage retrieval pipelines."
+    save_evaluations_and_drafts(
+        db_path,
+        [
+            {
+                "job_id": 1,
+                "trust_score": 85,
+                "trust_category": "HIGH",
+                "caution_trust": False,
+                "red_flags": [],
+                "fit_score": 88,
+                "auth_tag": "Remote",
+                "route": "Apply (Path A)",
+                "safe_comp_label": "Disclosed",
+                "path_b_signals": [],
+                "missing_skills": [],
+                "rationale": "Strong fit",
+                "draft": {
+                    "bullets": [b.model_dump() for b in tr.bullets],
+                    "outreach_message": tr.outreach_message,
+                    "linkedin_search_query": tr.linkedin_search_query,
+                    "tailored_summary": tr.tailored_summary,
+                },
+            }
+        ],
+    )
+    loaded = get_job_full(db_path, 1)
+    assert loaded is not None and loaded["draft"] is not None
+    assert loaded["draft"]["tailored_summary"] == "ML Engineer experienced in two-stage retrieval pipelines."

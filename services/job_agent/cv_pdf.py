@@ -225,6 +225,7 @@ def _rank_items_by_overlap(
 class _PdfCanvas:
     def __init__(self) -> None:
         self.pages: list[list[str]] = [[]]
+        self.page_annots: list[list[tuple[float, float, float, float, str]]] = [[]]
         self.y = _PAGE_HEIGHT - _MARGIN_TOP
 
     def _ops(self) -> list[str]:
@@ -233,6 +234,7 @@ class _PdfCanvas:
     def ensure_space(self, needed: float) -> None:
         if self.y - needed < _MARGIN_BOTTOM:
             self.pages.append([])
+            self.page_annots.append([])
             self.y = _PAGE_HEIGHT - _MARGIN_TOP
 
     def draw_text(
@@ -361,6 +363,56 @@ class _PdfCanvas:
             self.draw_text(line, indent_x, font_size, bold=False, gray=0.12)
             self.y -= leading
 
+    def draw_link_line(
+        self,
+        label: str,
+        urls: list[str],
+        *,
+        font_size: float = 8.8,
+        leading: float = 12.0,
+        gray: float = 0.24,
+    ) -> None:
+        clean_urls: list[str] = []
+        for raw_u in urls:
+            u = str(raw_u or "").strip()
+            if u.lower().startswith(("http://", "https://")) and u not in clean_urls:
+                clean_urls.append(u)
+        if not clean_urls:
+            return
+        clean_label = " ".join(_normalize_ascii(label).split())
+        self.ensure_space(leading)
+        label_w = _text_width(clean_label, font_size, bold=True) if clean_label else 0.0
+        if clean_label:
+            self.draw_text(clean_label, _MARGIN_X, font_size, bold=True, gray=0.08)
+        indent_x = _MARGIN_X + label_w + 4.0 if (clean_label and _CONTENT_WIDTH - label_w >= 120.0) else _MARGIN_X
+        cursor_x = indent_x
+        on_same_line = False
+        if clean_label and indent_x == _MARGIN_X:
+            self.y -= leading
+            self.ensure_space(leading)
+
+        for u in clean_urls:
+            disp = _format_display_link(u) or u
+            disp_w = _text_width(disp, font_size, bold=False)
+            sep = " | " if on_same_line else ""
+            sep_w = _text_width(sep, font_size, bold=False) if sep else 0.0
+            if on_same_line and cursor_x + sep_w + disp_w > _PAGE_WIDTH - _MARGIN_X:
+                self.y -= leading
+                self.ensure_space(leading)
+                cursor_x = indent_x
+                sep = ""
+                sep_w = 0.0
+            if sep:
+                self.draw_text(sep, cursor_x, font_size, bold=False, gray=gray)
+                cursor_x += sep_w
+            self.draw_text(disp, cursor_x, font_size, bold=False, gray=gray)
+            self.page_annots[-1].append(
+                (cursor_x, self.y - 2.0, cursor_x + disp_w, self.y + font_size, u)
+            )
+            cursor_x += disp_w
+            on_same_line = True
+        self.y -= leading
+
     def section_header(self, title: str) -> None:
         self.y -= 5.0
         self.ensure_space(24.0)
@@ -392,11 +444,22 @@ class _PdfCanvas:
         for i, ops in enumerate(self.pages):
             page_obj_idx = 6 + i * 2
             content_obj_idx = page_obj_idx + 1
+            annot_refs: list[str] = []
+            for x1, y1, x2, y2, url in self.page_annots[i]:
+                annot_obj_id = len(objects) + 1
+                objects.append(
+                    (
+                        f"<< /Type /Annot /Subtype /Link /Rect [{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}] "
+                        f"/Border [0 0 0] /A << /S /URI /URI ({_pdf_escape(url)}) >> >>"
+                    ).encode("latin-1", errors="replace")
+                )
+                annot_refs.append(f"{annot_obj_id} 0 R")
+            annots_part = f" /Annots [{' '.join(annot_refs)}]" if annot_refs else ""
             stream_bytes = "\n".join(ops).encode("latin-1", errors="replace")
             objects[page_obj_idx] = (
                 f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {int(_PAGE_WIDTH)} {int(_PAGE_HEIGHT)}] "
-                f"/Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> "
-                f"/Contents {content_obj_idx + 1} 0 R >>"
+                f"/Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >>"
+                f"{annots_part} /Contents {content_obj_idx + 1} 0 R >>"
             ).encode("ascii")
             objects[content_obj_idx] = (
                 f"<< /Length {len(stream_bytes)} >>\nstream\n".encode("ascii")
@@ -511,12 +574,14 @@ def generate_tailored_cv_pdf(
     if contact_line:
         canvas.draw_wrapped(contact_line, font_size=8.6, leading=11.8, bold=False, gray=0.30)
 
-    summary = str(profile.get("candidate_summary") or "").strip()
+    draft = job_record.get("draft") or {}
+    summary = _clean_claim_id_leaks(
+        str(draft.get("tailored_summary") or profile.get("candidate_summary") or "").strip()
+    )
     if summary:
         canvas.section_header("Professional Summary")
         canvas.draw_wrapped(summary, font_size=9.5, leading=13.0)
 
-    draft = job_record.get("draft") or {}
     raw_bullets = draft.get("bullets") or []
     draft_bullets = [
         _clean_claim_id_leaks(str(b.get("text", b) if isinstance(b, dict) else b))
@@ -572,7 +637,7 @@ def generate_tailored_cv_pdf(
                     draft_bullets,
                     job_text,
                 )
-                for h_text in highlights:
+                for h_text in highlights[:5]:
                     canvas.draw_bullet(h_text)
                 canvas.y -= 3.5
 
@@ -580,12 +645,17 @@ def generate_tailored_cv_pdf(
             list(projects_raw),
             lambda p: f"{p.get('name', '')} {p.get('stack', '')} {p.get('summary', '')} {' '.join(p.get('highlights') or [])}",
             job_text,
-        )
+        )[:3]
         if projects:
             canvas.section_header("Projects")
             for proj in projects:
                 p_name = str(proj.get("name") or "").strip()
                 p_stack = str(proj.get("stack") or "").strip()
+                p_links: list[str] = []
+                for raw_u in [*(proj.get("links") or []), proj.get("url"), proj.get("github"), proj.get("demo")]:
+                    u = str(raw_u or "").strip()
+                    if u.lower().startswith(("http://", "https://")) and u not in p_links:
+                        p_links.append(u)
                 p_highlights = list(proj.get("highlights") or [])
                 p_sum = _clean_claim_id_leaks(str(proj.get("summary") or "").strip())
                 if not p_highlights and p_sum:
@@ -595,6 +665,8 @@ def generate_tailored_cv_pdf(
                     canvas.draw_wrapped(p_name, font_size=9.8, leading=13.2, bold=True, gray=0.08)
                 if p_stack:
                     canvas.draw_labeled_line("Stack:", p_stack, font_size=9.0, leading=12.2, gray=0.22)
+                if p_links:
+                    canvas.draw_link_line("Links:", p_links[:2], font_size=8.8, leading=11.8, gray=0.24)
                 for ph in tailored_p_highlights:
                     canvas.draw_bullet(ph)
                 canvas.y -= 2.5

@@ -35,6 +35,7 @@ class TailorResult:
     grounding_retries: int = 0
     dropped_bullets: int = 0
     grounding_failed: bool = False
+    tailored_summary: str = ""
 
 
 def _extra_body_for(model: str) -> dict[str, Any] | None:
@@ -154,7 +155,11 @@ def build_tailor_messages(
         "   - Avoid casual digits not verbatim in cited claims (write 'two-stage' or 'brief chat', "
         "not '2-stage' or '3-line').\n"
         "3. linkedin_search_query: manual LinkedIn boolean query targeting the hiring manager at the company, "
-        'e.g. "Engineering Manager" OR "Head of Data" "<Company>".'
+        'e.g. "Engineering Manager" OR "Head of Data" "<Company>".\n'
+        "4. tailored_summary: concise 2-3 sentence CV Professional Summary tailored to this JD, "
+        "grounded strictly in Verified candidate claims (same zero-fabrication number rule; never include claim IDs). "
+        "RELEVANCE FILTER: highlight only skills, experience, projects, degrees, and domains that directly reinforce "
+        "the target JD — omit unrelated academic majors/degrees or prior domains/industries."
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(user_parts)}]
 
@@ -163,12 +168,13 @@ def validate_tailor_output(
     app_draft: TailoredApplication,
     profile: dict[str, Any],
     job: dict[str, Any],
-) -> tuple[list[GroundedBullet], str, list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[GroundedBullet], str, str, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     cleaned_bullets = [
         GroundedBullet(text=_clean_claim_id_leaks(b.text) or b.text, source_claim_ids=b.source_claim_ids)
         for b in app_draft.bullets
     ]
     cleaned_outreach = _clean_claim_id_leaks(app_draft.outreach_message)
+    cleaned_summary = _clean_claim_id_leaks(app_draft.tailored_summary)
     valid_bullets, bullet_violations = filter_grounded_bullets(cleaned_bullets, profile)
     allowed_ctx = f"{job.get('company', '')} {job.get('title', '')}"
     outreach_violations = check_outreach_grounding(
@@ -177,7 +183,12 @@ def validate_tailor_output(
         profile,
         allowed_context_text=allowed_ctx,
     )
-    return valid_bullets, cleaned_outreach, bullet_violations, outreach_violations
+    summary_violations = (
+        check_outreach_grounding(cleaned_summary, [], profile, allowed_context_text=allowed_ctx)
+        if cleaned_summary
+        else []
+    )
+    return valid_bullets, cleaned_outreach, cleaned_summary, bullet_violations, outreach_violations, summary_violations
 
 
 async def tailor_job_with_grounding(
@@ -197,6 +208,7 @@ async def tailor_job_with_grounding(
     last_valid_bullets: list[GroundedBullet] = []
     last_total_bullets = 0
     last_outreach = ""
+    last_summary = ""
     last_query = fallback_query
     had_violation = False
 
@@ -222,12 +234,15 @@ async def tailor_job_with_grounding(
                 continue
             break
 
-        valid_bullets, outreach_msg, bullet_v, outreach_v = validate_tailor_output(parsed, profile, job)
-        all_v = bullet_v + outreach_v
+        valid_bullets, outreach_msg, summary_text, bullet_v, outreach_v, summary_v = validate_tailor_output(
+            parsed, profile, job
+        )
+        all_v = bullet_v + outreach_v + summary_v
         last_valid_bullets = valid_bullets
         last_total_bullets = len(parsed.bullets)
         last_query = parsed.linkedin_search_query.strip() or fallback_query
         last_outreach = "" if outreach_v else outreach_msg
+        last_summary = "" if summary_v else summary_text
 
         if not all_v:
             return TailorResult(
@@ -237,6 +252,7 @@ async def tailor_job_with_grounding(
                 grounding_retries=retries,
                 dropped_bullets=0,
                 grounding_failed=False,
+                tailored_summary=last_summary,
             )
 
         had_violation = True
@@ -257,6 +273,7 @@ async def tailor_job_with_grounding(
         grounding_retries=retries,
         dropped_bullets=dropped,
         grounding_failed=had_violation,
+        tailored_summary=last_summary,
     )
 
 

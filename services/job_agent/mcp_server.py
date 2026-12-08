@@ -335,6 +335,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "outreach_message": {"type": "string"},
                 "outreach_claim_ids": {"type": "array", "items": {"type": "string"}, "default": []},
                 "linkedin_search_query": {"type": "string"},
+                "tailored_summary": {"type": "string"},
             },
             "required": ["job_id", "trust_score", "trust_category", "trust_reasoning"],
             "additionalProperties": False,
@@ -1005,11 +1006,12 @@ class JobAgentMCPServer:
                 outreach_message=outreach_text,
                 outreach_claim_ids=[str(c) for c in (args.get("outreach_claim_ids") or [])],
                 linkedin_search_query=linkedin_q,
+                tailored_summary=str(args.get("tailored_summary") or "").strip(),
             )
-            valid_bullets, cleaned_outreach, bullet_v, outreach_v = validate_tailor_output(
+            valid_bullets, cleaned_outreach, cleaned_summary, bullet_v, outreach_v, summary_v = validate_tailor_output(
                 app_draft, profile, rec
             )
-            grounding_violations = bullet_v + outreach_v
+            grounding_violations = bullet_v + outreach_v + summary_v
             final_bullets = valid_bullets or fallback_grounded_bullets(rec, profile, limit=4)
             final_outreach = (
                 fallback_outreach_message(rec, profile, final_bullets)
@@ -1020,6 +1022,7 @@ class JobAgentMCPServer:
                 "bullets": [b.model_dump() for b in final_bullets],
                 "outreach_message": final_outreach,
                 "linkedin_search_query": linkedin_q,
+                "tailored_summary": "" if summary_v else cleaned_summary,
                 "grounding_retries": 0,
                 "dropped_bullets": max(0, len(parsed_bullets) - len(valid_bullets)),
                 "grounding_failed": bool(grounding_violations),

@@ -115,6 +115,7 @@ def init_db(db_path: str | None = None) -> None:
                 bullets_json TEXT NOT NULL DEFAULT '[]',
                 outreach_message TEXT NOT NULL DEFAULT '',
                 linkedin_search_query TEXT NOT NULL DEFAULT '',
+                tailored_summary TEXT NOT NULL DEFAULT '',
                 grounding_retries INTEGER NOT NULL DEFAULT 0,
                 dropped_bullets INTEGER NOT NULL DEFAULT 0,
                 grounding_failed INTEGER NOT NULL DEFAULT 0,
@@ -163,6 +164,11 @@ def init_db(db_path: str | None = None) -> None:
             conn.execute("ALTER TABLE evaluations ADD COLUMN profile_version INTEGER")
         if "human_flag" not in eval_cols:
             conn.execute("ALTER TABLE evaluations ADD COLUMN human_flag TEXT")
+        draft_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(drafts)").fetchall()
+        }
+        if "tailored_summary" not in draft_cols:
+            conn.execute("ALTER TABLE drafts ADD COLUMN tailored_summary TEXT NOT NULL DEFAULT ''")
         conn.commit()
     finally:
         conn.close()
@@ -425,12 +431,13 @@ def save_evaluations_and_drafts(
                     """
                     INSERT INTO drafts (
                         job_id, bullets_json, outreach_message, linkedin_search_query,
-                        grounding_retries, dropped_bullets, grounding_failed, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        tailored_summary, grounding_retries, dropped_bullets, grounding_failed, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(job_id) DO UPDATE SET
                         bullets_json = excluded.bullets_json,
                         outreach_message = excluded.outreach_message,
                         linkedin_search_query = excluded.linkedin_search_query,
+                        tailored_summary = excluded.tailored_summary,
                         grounding_retries = excluded.grounding_retries,
                         dropped_bullets = excluded.dropped_bullets,
                         grounding_failed = excluded.grounding_failed,
@@ -441,6 +448,7 @@ def save_evaluations_and_drafts(
                         json.dumps(draft.get("bullets") or [], ensure_ascii=False),
                         str(draft.get("outreach_message") or ""),
                         str(draft.get("linkedin_search_query") or ""),
+                        str(draft.get("tailored_summary") or ""),
                         int(draft.get("grounding_retries", 0)),
                         int(draft.get("dropped_bullets", 0)),
                         int(bool(draft.get("grounding_failed", False))),
@@ -521,7 +529,7 @@ def get_job_full(db_path: str, job_id: int) -> dict[str, Any] | None:
                    e.fit_score, COALESCE(e.auth_tag, j.auth_tag) AS auth_tag,
                    e.route, e.safe_comp_label, e.path_b_signals, e.missing_skills,
                    e.rationale, e.disclosed_salary_text, e.human_flag,
-                   d.bullets_json, d.outreach_message, d.linkedin_search_query,
+                   d.bullets_json, d.outreach_message, d.linkedin_search_query, d.tailored_summary,
                    a.status AS app_status, oc.status AS outreach_status, oc.sent_at AS outreach_sent_at
             FROM jobs j
             LEFT JOIN job_snapshots s ON j.id = s.job_id
@@ -548,13 +556,15 @@ def get_job_full(db_path: str, job_id: int) -> dict[str, Any] | None:
     bullets = _load_json_list(rec.pop("bullets_json", None))
     outreach_msg = rec.pop("outreach_message", None) or ""
     linkedin_q = rec.pop("linkedin_search_query", None) or ""
+    tailored_summary = rec.pop("tailored_summary", None) or ""
     rec["draft"] = (
         {
             "bullets": bullets,
             "outreach_message": outreach_msg,
             "linkedin_search_query": linkedin_q,
+            "tailored_summary": tailored_summary,
         }
-        if (bullets or outreach_msg or linkedin_q)
+        if (bullets or outreach_msg or linkedin_q or tailored_summary)
         else None
     )
     return rec

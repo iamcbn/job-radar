@@ -465,6 +465,33 @@ def save_evaluations_and_drafts(
         conn.close()
 
 
+def save_tailored_summary(
+    db_path: str | None,
+    job_id: int,
+    tailored_summary: str,
+    now: datetime | None = None,
+) -> None:
+    """Persist an on-demand tailored_summary without overwriting existing draft bullets/outreach."""
+    clean = (tailored_summary or "").strip()
+    if not clean:
+        return
+    now_iso = (now or datetime.now(timezone.utc)).isoformat()
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO drafts (job_id, tailored_summary, created_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(job_id) DO UPDATE SET
+                tailored_summary = excluded.tailored_summary
+            """,
+            (int(job_id), clean, now_iso),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def mark_posted_to_discord(db_path: str, job_ids: list[int]) -> None:
     """Mark evaluated jobs as delivered to Discord."""
     if not job_ids:

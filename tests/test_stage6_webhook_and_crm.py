@@ -666,6 +666,12 @@ def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Pat
     profile["name"] = "DOE, JANE MARIE"
     profile["phone"] = "+1-555-010-9999"
     profile["display_location"] = "Remote (EST / EU overlap)"
+    profile["email"] = "jane.doe@example.com"
+    profile["links"] = {
+        "linkedin": "https://www.linkedin.com/in/jane-doe",
+        "github": "https://github.com/janedoe",
+        "portfolio": "https://janedoe.example.dev/",
+    }
     profile["skill_groups"] = {"Languages": ["Python", "SQL"], "ML & AI": ["Anomaly Detection", "RAG"]}
     profile["leadership"] = [{"role": "Mentor", "organization": "OpenData", "period": "2025 - Present", "highlights": ["Mentored fellows."]}]
     profile["certifications"] = ["Data Science Cert (2025)"]
@@ -688,6 +694,15 @@ def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Pat
     assert "WORK EXPERIENCE" in cv_text or "EXPERIENCE" in cv_text or "PROJECTS" in cv_text
     assert "COMMUNITY & LEADERSHIP" in cv_text
     assert "ACHIEVEMENTS AND CERTIFICATIONS" in cv_text
+    cv_uris = [
+        str(annot.get_object()["/A"]["/URI"])
+        for page in cv_reader.pages
+        for annot in (page.get("/Annots") or [])
+    ]
+    assert "mailto:jane.doe@example.com" in cv_uris
+    assert "https://www.linkedin.com/in/jane-doe" in cv_uris
+    assert "https://github.com/janedoe" in cv_uris
+    assert "https://janedoe.example.dev/" in cv_uris
 
     # 2. Grounded cover letter retry + PDF rendering + approve & /ask multi-attachment
     attempts = 0
@@ -786,6 +801,15 @@ def test_faithful_cv_pdf_and_grounded_cover_letter_approve_and_ask(tmp_path: Pat
     cl_text = "\n".join(p.extract_text() or "" for p in cl_reader.pages)
     assert "555-010" not in cl_text
     assert "Remote (EST / EU overlap)" in cl_text
+    cl_uris = [
+        str(annot.get_object()["/A"]["/URI"])
+        for page in cl_reader.pages
+        for annot in (page.get("/Annots") or [])
+    ]
+    assert "mailto:jane.doe@example.com" in cl_uris
+    assert "https://www.linkedin.com/in/jane-doe" in cl_uris
+    assert "https://github.com/janedoe" in cl_uris
+    assert "https://janedoe.example.dev/" in cl_uris
 
     assert r_app["ok"] is True
     outreach_posts = [body for m, u, body in dc_calls if m == "POST" and "outreach-chan" in u]
@@ -1057,3 +1081,443 @@ def test_cv_tailored_summary_project_links_caps_and_github_merge(tmp_path: Path)
     loaded = get_job_full(db_path, 1)
     assert loaded is not None and loaded["draft"] is not None
     assert loaded["draft"]["tailored_summary"] == "ML Engineer experienced in two-stage retrieval pipelines."
+
+
+def test_profile_sync_url_allowlist_github_merge_and_edu_claims(tmp_path: Path):
+    from services.job_agent.profile_sync import sync_profile_from_discord
+    from services.job_agent.schemas import ProfileClaim, ProfileProject, ProfileUpdateDraft
+
+    sample_cv = (
+        "JANE DOE\njane@example.com\n\n"
+        "PROJECTS\n"
+        "Media Recommendation System\n"
+        "Stack: Python, FastAPI\n"
+        "- Built two-stage neural retrieval pipeline.\n\n"
+        "Analyzing Hotel Guest Experience\n"
+        "Stack: Power BI\n"
+        "- Analyzed hotel guest preferences.\n\n"
+        "EDUCATION\n"
+        "Open Tech University | Master of Information Technology (AI)\n"
+        "In View\n\n"
+        "State University | BSc Biochemistry\n"
+        "Completed\n"
+    )
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                "profile_version": 1,
+                "projects": [
+                    {
+                        "name": "Media Recommendation System",
+                        "links": ["https://media-recommender-janedoe.streamlit.app"],
+                    },
+                    {
+                        "name": "Multi-Agent AI Job Intelligence System (Private Repo)",
+                        "summary": "Private production pipeline.",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def dc_handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "/messages" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "m_allow_1",
+                        "content": "!profile https://github.com/janedoe",
+                        "attachments": [
+                            {
+                                "filename": "cv.txt",
+                                "url": "https://cdn.discordapp.com/1/cv.txt",
+                                "size": len(sample_cv),
+                            }
+                        ],
+                    }
+                ],
+            )
+        if url.startswith("https://cdn.discordapp.com/"):
+            return httpx.Response(200, text=sample_cv)
+        if url.startswith("https://api.github.com/users/janedoe/repos"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "janedoe",
+                        "description": "Profile README",
+                        "language": "",
+                        "topics": [],
+                        "stargazers_count": 0,
+                        "fork": False,
+                        "html_url": "https://github.com/janedoe/janedoe",
+                    },
+                    {
+                        "name": "media-recommender",
+                        "description": "Two-stage neural recommender",
+                        "language": "Python",
+                        "topics": ["fastapi"],
+                        "stargazers_count": 3,
+                        "fork": False,
+                        "html_url": "https://github.com/janedoe/media-recommender",
+                    },
+                    {
+                        "name": "clinical-nlp-probe",
+                        "description": "Probing clinical text embeddings with PyTorch",
+                        "language": "Python",
+                        "topics": ["pytorch", "nlp"],
+                        "stargazers_count": 2,
+                        "fork": False,
+                        "html_url": "https://github.com/janedoe/clinical-nlp-probe",
+                    },
+                ],
+            )
+        return httpx.Response(404)
+
+    def sync_llm(_: httpx.Request) -> httpx.Response:
+        draft = ProfileUpdateDraft(
+            name="Jane Doe",
+            candidate_summary="ML Engineer.",
+            skills=["Python"],
+            projects=[
+                ProfileProject(
+                    name="Media Recommendation System",
+                    links=[
+                        "https://github.com/janedoe/media-recommender",
+                        "https://media-recommender-janedoe.streamlit.app",
+                    ],
+                ),
+                ProfileProject(
+                    name="Analyzing Hotel Guest Experience",
+                    links=["https://github.com/janedoe/Analyzing-Hotel-Guest-Experience"],
+                ),
+            ],
+            claims=[ProfileClaim(id="c1", category="project", text="Built two-stage neural retrieval pipeline.")],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": draft.model_dump_json()}}]})
+
+    async def _run():
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(dc_handler)) as http,
+            PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(sync_llm)) as llm,
+        ):
+            return await sync_profile_from_discord(
+                profile_path=str(profile_path),
+                llm_client=llm,
+                http_client=http,
+                env={"DISCORD_BOT_TOKEN": "tok", "DISCORD_CHAT_CHANNEL_ID": "c1"},
+                post_summary=False,
+            )
+
+    asyncio.run(_run())
+    saved = json.loads(profile_path.read_text(encoding="utf-8"))
+    by_name = {p["name"]: p for p in saved["projects"]}
+    assert by_name["Media Recommendation System"]["links"] == ["https://github.com/janedoe/media-recommender"]
+    assert by_name["Analyzing Hotel Guest Experience"]["links"] == []
+    assert "clinical-nlp-probe" in by_name
+    assert by_name["clinical-nlp-probe"]["links"] == ["https://github.com/janedoe/clinical-nlp-probe"]
+    assert "Multi-Agent AI Job Intelligence System (Private Repo)" in by_name
+    assert "janedoe" not in by_name
+    edu_claims = [c["text"] for c in saved["claims"] if c["category"] == "education"]
+    assert any("Master of Information Technology (AI)" in t and "Biochemistry" not in t for t in edu_claims)
+
+
+def test_rank_projects_prefers_ml_github_over_verbose_powerbi():
+    import io
+    from pypdf import PdfReader
+    from services.job_agent.cv_pdf import generate_tailored_cv_pdf, rank_projects_for_job
+
+    projects = [
+        {
+            "name": "Analyzing Hotel Guest Experience",
+            "stack": "Power BI",
+            "highlights": [
+                "Analyzed hotel guest preferences, feedback, and booking trends to surface actionable insights for operational decision-making and customer satisfaction improvement."
+            ],
+            "links": ["https://github.com/janedoe/Hotel-Guests-Analysis"],
+        },
+        {
+            "name": "Media Recommender",
+            "stack": "Python, FastAPI, Sentence Transformers",
+            "summary": "Two-stage neural retrieval API.",
+            "links": ["https://github.com/janedoe/media-recommender"],
+        },
+        {
+            "name": "Clinical NLP Probing",
+            "stack": "Python, PyTorch",
+            "summary": "Transformer representation probing.",
+            "links": ["https://github.com/janedoe/clinical-nlp"],
+        },
+        {
+            "name": "Protein Embedding Compression",
+            "stack": "Python, PyTorch, Embeddings",
+            "summary": "Vector retrieval and compression.",
+            "links": ["https://github.com/janedoe/protein-compression"],
+        },
+    ]
+    jd = (
+        "Data Scientist role building Python ML models, PyTorch embeddings, FastAPI inference APIs, "
+        "and delivering actionable insights for operational decision-making and customer satisfaction improvement."
+    )
+    ranked = rank_projects_for_job(projects, jd, profile_skills=["Python", "PyTorch", "FastAPI", "Embeddings"])
+    top3_names = [p["name"] for p in ranked[:3]]
+    assert "Analyzing Hotel Guest Experience" not in top3_names
+    assert set(top3_names) == {"Media Recommender", "Clinical NLP Probing", "Protein Embedding Compression"}
+
+    pdf_bytes = generate_tailored_cv_pdf(
+        {
+            "job_id": 50,
+            "title": "Data Scientist",
+            "company": "Melotech",
+            "description": jd,
+            "draft": {"tailored_summary": "Data Scientist focused on Python and PyTorch ML systems.", "bullets": []},
+        },
+        {
+            "name": "Jane Doe",
+            "skills": ["Python", "PyTorch", "FastAPI", "Embeddings"],
+            "projects": projects,
+        },
+    )
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    text = "\n".join(p.extract_text() or "" for p in reader.pages)
+    assert "Analyzing Hotel Guest Experience" not in text
+    uris = [
+        str(annot.get_object()["/A"]["/URI"])
+        for page in reader.pages
+        for annot in (page.get("/Annots") or [])
+    ]
+    assert "https://github.com/janedoe/media-recommender" in uris
+
+
+def test_non_bio_jd_filters_biochemistry_and_highlights_masters():
+    from services.job_agent.agents.tailor_agent import (
+        _filter_profile_for_jd,
+        fallback_tailored_summary,
+        generate_cover_letter_with_grounding,
+        generate_tailored_summary_with_grounding,
+    )
+    from services.job_agent.schemas import CoverLetterDraft, TailoredSummaryDraft
+
+    profile = {
+        "name": "Jane Doe",
+        "candidate_summary": "Data and ML Scientist with a background in biochemistry building AI systems.",
+        "skills": ["Python", "PyTorch", "FastAPI", "Biochemistry"],
+        "education": [
+            {"degree": "Master of Information Technology (AI)", "institution": "Open Tech University", "status": "In View"},
+            {"degree": "BSc Biochemistry", "institution": "State University", "status": "Completed"},
+        ],
+        "experience": [
+            {"role": "RMS System Analyst", "company": "GridWatch", "period": "2024 - Present", "highlights": ["Built Python anomaly detection pipelines."]}
+        ],
+        "projects": [{"name": "Media Recommender", "stack": "Python, FastAPI", "summary": "Two-stage retrieval API."}],
+        "claims": [
+            {"id": "work_grid_01", "category": "experience", "text": "Built Python anomaly detection pipelines at GridWatch."},
+            {"id": "edu_mtu_01", "category": "education", "text": "Master of Information Technology (AI) at Open Tech University."},
+            {"id": "edu_bio_01", "category": "education", "text": "BSc Biochemistry at State University."},
+        ],
+    }
+    melotech_job = {
+        "company": "Melotech",
+        "title": "Data Scientist",
+        "description": "Revolutionize media and entertainment with Python ML models and cultural data pipelines.",
+    }
+
+    ctx, claims = _filter_profile_for_jd(melotech_job, profile)
+    assert "candidate_summary" not in ctx
+    assert all("biochem" not in json.dumps(ed).lower() for ed in ctx["education"])
+    assert all("biochem" not in c["text"].lower() for c in claims)
+    assert "biochem" not in fallback_tailored_summary(melotech_job, profile).lower()
+
+    cl_attempts = 0
+    sum_attempts = 0
+
+    def llm_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal cl_attempts, sum_attempts
+        body = json.loads(req.content.decode("utf-8"))
+        sys_prompt = body["messages"][0]["content"]
+        if "CoverLetterDraft" in sys_prompt:
+            cl_attempts += 1
+            draft = CoverLetterDraft(
+                greeting="Dear Melotech Hiring Team,",
+                paragraphs=[
+                    (
+                        "My background in biochemistry and AI makes me a strong fit for Melotech."
+                        if cl_attempts == 1
+                        else "Pursuing a Master of Information Technology (AI) and building Python ML systems prepares me for Melotech."
+                    ),
+                    "At GridWatch, I built Python anomaly detection pipelines and deployed FastAPI retrieval services.",
+                    "I look forward to contributing to Melotech.",
+                ],
+                closing="Sincerely,",
+                source_claim_ids=["work_grid_01", "edu_mtu_01"],
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": draft.model_dump_json()}}]})
+        sum_attempts += 1
+        s_draft = TailoredSummaryDraft(
+            tailored_summary=(
+                "Data Scientist with a background in biochemistry and Python."
+                if sum_attempts == 1
+                else "Data Scientist pursuing Master of Information Technology (AI) with Python anomaly detection experience."
+            ),
+            source_claim_ids=["work_grid_01", "edu_mtu_01"],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": s_draft.model_dump_json()}}]})
+
+    async def _run():
+        async with PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(llm_handler)) as llm:
+            cl = await generate_cover_letter_with_grounding(melotech_job, profile, llm_client=llm)
+            sm = await generate_tailored_summary_with_grounding(melotech_job, profile, llm_client=llm)
+            return cl, sm
+
+    cl_res, sm_res = asyncio.run(_run())
+    assert cl_attempts == 2
+    assert sum_attempts == 2
+    joined_cl = " ".join(cl_res["paragraphs"])
+    assert "biochemistry" not in joined_cl.lower()
+    assert "Master of Information Technology (AI)" in joined_cl
+    assert "biochemistry" not in sm_res.lower()
+    assert "Master of Information Technology (AI)" in sm_res
+
+
+def test_on_demand_tailored_summary_on_approve_and_ask(tmp_path: Path):
+    import io
+    from pypdf import PdfReader
+    from services.job_agent.db import get_job_full, init_db, save_evaluations_and_drafts, upsert_jobs
+    from services.job_agent.discord_bot.chat_assistant import execute_slash_command
+    from services.job_agent.discord_bot.webhook import execute_button_action
+    from services.job_agent.schemas import CoverLetterDraft, NormalizedJob, TailoredSummaryDraft
+
+    db_path = str(tmp_path / "ondemand_summary.db")
+    init_db(db_path)
+    upsert_jobs(
+        [
+            NormalizedJob(
+                source="remotive",
+                external_id="od1",
+                url="https://example.com/jobs/od1",
+                company="Melotech",
+                title="Data Scientist",
+                location="Remote",
+                is_remote=True,
+                description="Python ML pipelines for media analytics.",
+            ),
+            NormalizedJob(
+                source="remotive",
+                external_id="od2",
+                url="https://example.com/jobs/od2",
+                company="MediaFlow",
+                title="ML Engineer",
+                location="Remote",
+                is_remote=True,
+                description="Python FastAPI retrieval systems.",
+            ),
+        ],
+        db_path=db_path,
+    )
+    save_evaluations_and_drafts(
+        db_path,
+        [
+            {
+                "job_id": 1,
+                "trust_score": 88,
+                "trust_category": "legit",
+                "fit_score": 82,
+                "auth_tag": "keep_remote",
+                "route": ROUTE_PATH_A,
+                "safe_comp_label": "Disclosed",
+                "rationale": "Strong fit",
+                "draft": {"bullets": [], "outreach_message": "", "linkedin_search_query": '"Data Scientist" "Melotech"'},
+            },
+            {
+                "job_id": 2,
+                "trust_score": 88,
+                "trust_category": "legit",
+                "fit_score": 82,
+                "auth_tag": "keep_remote",
+                "route": ROUTE_PATH_A,
+                "safe_comp_label": "Disclosed",
+                "rationale": "Strong fit",
+                "draft": {"bullets": [], "outreach_message": "", "linkedin_search_query": '"ML Engineer" "MediaFlow"'},
+            },
+        ],
+    )
+    profile = {
+        "name": "Jane Doe",
+        "candidate_summary": "Data Scientist with a background in biochemistry.",
+        "skills": ["Python", "FastAPI"],
+        "education": [{"degree": "Master of Information Technology (AI)", "institution": "Open Tech University"}],
+        "projects": [{"name": "Media Recommender", "stack": "Python, FastAPI", "summary": "Two-stage retrieval."}],
+        "claims": [{"id": "edu_mtu_01", "category": "education", "text": "Master of Information Technology (AI) at Open Tech University."}],
+    }
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(json.dumps(profile), encoding="utf-8")
+
+    uploaded_pdfs: list[bytes] = []
+
+    def dc_handler(req: httpx.Request) -> httpx.Response:
+        if req.method in ("POST", "PATCH"):
+            uploaded_pdfs.append(req.content)
+        return httpx.Response(200, json={"id": "ok"})
+
+    def llm_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        sys_prompt = body["messages"][0]["content"]
+        if "TailoredSummaryDraft" in sys_prompt:
+            sd = TailoredSummaryDraft(
+                tailored_summary="Applied Data Scientist pursuing Master of Information Technology (AI) with Python ML delivery.",
+                source_claim_ids=["edu_mtu_01"],
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": sd.model_dump_json()}}]})
+        if "CoverLetterDraft" in sys_prompt:
+            cl = CoverLetterDraft(
+                greeting="Dear Hiring Team,",
+                paragraphs=[
+                    "Excited to apply for this Data Scientist role with my Master of Information Technology (AI).",
+                    "Delivered Python and FastAPI retrieval workflows ready for production.",
+                ],
+                closing="Sincerely,",
+                source_claim_ids=["edu_mtu_01"],
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": cl.model_dump_json()}}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Attached tailored CV."}}]})
+
+    env = {
+        "DISCORD_APPLICATION_ID": "app-1",
+        "DISCORD_BOT_TOKEN": "bot-tok",
+        "DISCORD_OUTREACH_CHANNEL_ID": "outreach-chan",
+    }
+
+    async def _run():
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(dc_handler)) as dc,
+            PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(llm_handler)) as llm,
+        ):
+            await execute_button_action(
+                "approve", 1, "tok-1", db_path=db_path, feedback_path=tmp_path / "fb.jsonl",
+                profile_path=profile_path, env=env, discord_client=dc, llm_client=llm,
+            )
+            await execute_slash_command(
+                "ask", {"question": "Attach tailored CV for #2", "job_id": 2, "attach_cv": True},
+                "chat-1", "tok-2", db_path=db_path, profile_path=profile_path,
+                llm_client=llm, discord_client=dc, env=env,
+            )
+
+    asyncio.run(_run())
+    j1 = get_job_full(db_path, 1)
+    j2 = get_job_full(db_path, 2)
+    assert j1 is not None and j1["draft"] is not None
+    assert j2 is not None and j2["draft"] is not None
+    assert "Master of Information Technology (AI)" in j1["draft"]["tailored_summary"]
+    assert "Master of Information Technology (AI)" in j2["draft"]["tailored_summary"]
+    joined_uploads = b"\n".join(uploaded_pdfs)
+    assert b"Jane_Doe_Data_Scientist_Melotech.pdf" in joined_uploads
+    assert b"Jane_Doe_ML_Engineer_MediaFlow.pdf" in joined_uploads
+    pdf_start = uploaded_pdfs[-1].find(b"%PDF-1.4")
+    pdf_end = uploaded_pdfs[-1].find(b"%%EOF\n", pdf_start) + 6
+    cv_text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(uploaded_pdfs[-1][pdf_start:pdf_end])).pages)
+    assert "Master of Information Technology (AI)" in cv_text
+    assert "biochemistry" not in cv_text.lower()

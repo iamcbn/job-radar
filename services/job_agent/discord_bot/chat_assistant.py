@@ -10,7 +10,10 @@ from typing import Any, Callable, Mapping
 import httpx
 
 from services.job_agent.agents.comp_router import ROUTE_PATH_C
-from services.job_agent.agents.tailor_agent import generate_cover_letter_with_grounding
+from services.job_agent.agents.tailor_agent import (
+    generate_cover_letter_with_grounding,
+    generate_tailored_summary_with_grounding,
+)
 from services.job_agent.cv_pdf import (
     build_cover_letter_filename,
     build_tailored_cv_filename,
@@ -26,6 +29,7 @@ from services.job_agent.db import (
     get_recent_chat_turns,
     init_db,
     query_jobs_for_chat,
+    save_tailored_summary,
 )
 from services.job_agent.discord_bot.digest import (
     COLOR_PATH_A,
@@ -692,6 +696,29 @@ async def execute_slash_command(
             attached_cv = bool(wants_cv and referenced_jobs and profile)
             attached_cover_letter = bool(wants_cover_letter and referenced_jobs and profile)
 
+            async def _build_tailored_cv_attachment(target_job: dict[str, Any]) -> tuple[str, bytes, str]:
+                draft = dict(target_job.get("draft") or {})
+                if not str(draft.get("tailored_summary") or "").strip():
+                    summary = await generate_tailored_summary_with_grounding(
+                        target_job,
+                        profile,
+                        llm_client=llm_client,
+                        model=model_id,
+                        env=src_env,
+                    )
+                    draft["tailored_summary"] = summary
+                    target_job["draft"] = draft
+                    save_tailored_summary(db_path, int(target_job["job_id"]), summary, now=ref_now)
+                cand_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "")
+                pdf_bytes = generate_tailored_cv_pdf(target_job, profile, env=src_env)
+                fname = build_tailored_cv_filename(
+                    str(target_job.get("company") or ""),
+                    str(target_job.get("title") or ""),
+                    int(target_job["job_id"]),
+                    candidate_name=cand_name,
+                )
+                return (fname, pdf_bytes, "application/pdf")
+
             answer = ""
             if attached_cover_letter:
                 target = referenced_jobs[0]
@@ -719,14 +746,7 @@ async def execute_slash_command(
                 )
                 attachments.append((cl_fname, cl_bytes, "application/pdf"))
                 if attached_cv:
-                    pdf_bytes = generate_tailored_cv_pdf(target, profile, env=src_env)
-                    fname = build_tailored_cv_filename(
-                        str(target.get("company") or ""),
-                        str(target.get("title") or ""),
-                        int(target["job_id"]),
-                        candidate_name=cand_name,
-                    )
-                    attachments.append((fname, pdf_bytes, "application/pdf"))
+                    attachments.append(await _build_tailored_cv_attachment(target))
                 greeting = str(cover_letter.get("greeting") or "Dear Hiring Team,").strip()
                 paragraphs = [str(p).strip() for p in (cover_letter.get("paragraphs") or []) if str(p).strip()]
                 closing = str(cover_letter.get("closing") or "Sincerely,").strip()
@@ -761,16 +781,7 @@ async def execute_slash_command(
                     answer = "\n".join(lines)
 
                 if attached_cv:
-                    target = referenced_jobs[0]
-                    cand_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "")
-                    pdf_bytes = generate_tailored_cv_pdf(target, profile, env=src_env)
-                    fname = build_tailored_cv_filename(
-                        str(target.get("company") or ""),
-                        str(target.get("title") or ""),
-                        int(target["job_id"]),
-                        candidate_name=cand_name,
-                    )
-                    attachments.append((fname, pdf_bytes, "application/pdf"))
+                    attachments.append(await _build_tailored_cv_attachment(referenced_jobs[0]))
                 elif wants_list_pdf:
                     attachments.append(_build_jobs_pdf_attachment(list_rows, intent_route, ref_now))
 

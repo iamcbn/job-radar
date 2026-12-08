@@ -87,6 +87,33 @@ _SKILL_CATEGORY_HEADINGS = frozenset(
         "domain knowledge",
     }
 )
+_LINK_MATCH_STOPWORDS = frozenset(
+    {
+        "system",
+        "analysis",
+        "analyzing",
+        "prediction",
+        "progress",
+        "project",
+        "data",
+        "model",
+        "models",
+        "using",
+        "with",
+        "from",
+        "into",
+        "based",
+        "application",
+        "pipeline",
+        "learning",
+        "machine",
+        "intelligence",
+    }
+)
+
+
+def _norm_url_key(url: str) -> str:
+    return (url or "").strip().rstrip("/").lower()
 
 
 def _is_safe_https_url(url: str) -> bool:
@@ -437,13 +464,13 @@ def parse_resume_structure(
             intro, highlights = _parse_bullets_and_intro(body_lines)
             if intro and not highlights:
                 highlights = intro
-            title_tokens = [
-                t for t in re.findall(r"[a-z0-9]+", clean_title.lower()) if len(t) >= 4
-            ]
+            raw_tokens = [t for t in re.findall(r"[a-z0-9]+", clean_title.lower()) if len(t) >= 4]
+            title_tokens = [t for t in raw_tokens if t not in _LINK_MATCH_STOPWORDS] or raw_tokens
             matched_links = [
                 u
                 for u in all_links
                 if any(tok in u.lower() for tok in title_tokens)
+                and "datacamp.com/certificate/" not in u.lower()
                 and not _LINKEDIN_PROFILE_RE.match(u)
                 and not _GITHUB_ROOT_RE.match(u)
             ]
@@ -609,11 +636,11 @@ async def _fetch_attachment_text(msg: dict[str, Any], client: httpx.AsyncClient)
     return str((await _fetch_attachment_bundle(msg, client)).get("text") or "")
 
 
-async def fetch_github_summary(github_url: str, client: httpx.AsyncClient) -> str:
-    """Fetch public GitHub repository metadata for a user URL."""
+async def _fetch_github_repos(github_url: str, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """Fetch structured non-fork public GitHub repository metadata for a user URL."""
     m = _GITHUB_USER_RE.match(github_url.strip())
     if not m or not _is_safe_https_url(github_url):
-        return ""
+        return []
     username = m.group(1)
     api_url = f"https://api.github.com/users/{username}/repos?sort=updated&per_page=15"
     resp = await client.get(
@@ -622,26 +649,45 @@ async def fetch_github_summary(github_url: str, client: httpx.AsyncClient) -> st
         timeout=15.0,
     )
     resp.raise_for_status()
-    lines: list[str] = []
+    repos: list[dict[str, Any]] = []
     for repo in resp.json():
         if repo.get("fork"):
             continue
-        name = repo.get("name") or ""
-        desc = (repo.get("description") or "").strip()
-        lang = repo.get("language") or ""
-        topics = ", ".join(repo.get("topics") or [])
-        stars = int(repo.get("stargazers_count") or 0)
         repo_urls: list[str] = []
         for raw_u in (repo.get("html_url"), repo.get("homepage")):
             u = str(raw_u or "").strip()
             if u and _is_safe_https_url(u) and u not in repo_urls:
                 repo_urls.append(u)
+        repos.append(
+            {
+                "owner": username,
+                "name": str(repo.get("name") or "").strip(),
+                "description": str(repo.get("description") or "").strip(),
+                "language": str(repo.get("language") or "").strip(),
+                "topics": [str(t).strip() for t in (repo.get("topics") or []) if str(t).strip()],
+                "stars": int(repo.get("stargazers_count") or 0),
+                "links": repo_urls,
+            }
+        )
+    return repos
+
+
+def _format_github_summary(repos: list[dict[str, Any]]) -> str:
+    lines: list[str] = []
+    for repo in repos:
+        topics = ", ".join(repo.get("topics") or [])
+        repo_urls = repo.get("links") or []
         lines.append(
-            f"- {name} ({lang}, stars={stars}): {desc}"
+            f"- {repo['name']} ({repo['language']}, stars={repo['stars']}): {repo['description']}"
             + (f" [topics: {topics}]" if topics else "")
             + (f" [links: {', '.join(repo_urls)}]" if repo_urls else "")
         )
     return "\n".join(lines)[:6000]
+
+
+async def fetch_github_summary(github_url: str, client: httpx.AsyncClient) -> str:
+    """Fetch public GitHub repository metadata for a user URL."""
+    return _format_github_summary(await _fetch_github_repos(github_url, client))
 
 
 async def fetch_portfolio_text(portfolio_url: str, client: httpx.AsyncClient) -> str:
@@ -718,7 +764,7 @@ def _build_profile_messages(
         "- In diff_notes, list short plain-English bullets summarizing what changed vs the existing profile."
     )
     user = (
-        f"Existing profile.json:\n{json.dumps(old_profile, ensure_ascii=False)[:4000]}\n\n"
+        f"Existing profile.json:\n{json.dumps(old_profile, ensure_ascii=False)[:8000]}\n\n"
         f"Resume text:\n{resume_text or '(none provided)'}\n\n"
         f"GitHub repositories:\n{github_summary or '(none provided)'}\n\n"
         f"Portfolio website text:\n{portfolio_text or '(none provided)'}"
@@ -771,6 +817,15 @@ def _merge_claims_with_parsed_cv(
         slug = re.sub(r"[^a-z0-9]+", "_", str(proj.get("name") or "proj").lower()).strip("_")[:16] or "proj"
         for h in proj.get("highlights") or []:
             _add_claim(f"proj_{slug}", "project", str(h))
+
+    for edu in parsed_cv.get("education") or []:
+        deg = str(edu.get("degree") or "").strip()
+        inst = str(edu.get("institution") or "").strip()
+        extra = str(edu.get("details") or edu.get("status") or "").strip()
+        edu_text = " | ".join(p for p in (deg, inst, extra) if p)
+        if edu_text:
+            slug = re.sub(r"[^a-z0-9]+", "_", deg.lower()).strip("_")[:16] or "degree"
+            _add_claim(f"edu_{slug}", "education", edu_text)
 
     return cleaned
 
@@ -870,10 +925,12 @@ async def sync_profile_from_discord(
         github_url = msg_github or cv_links.get("github") or existing_links.get("github")
         portfolio_url = msg_portfolio or existing_links.get("portfolio") or cv_links.get("portfolio")
 
+        github_repos: list[dict[str, Any]] = []
         github_summary = ""
         if github_url:
             try:
-                github_summary = await fetch_github_summary(github_url, http)
+                github_repos = await _fetch_github_repos(github_url, http)
+                github_summary = _format_github_summary(github_repos)
             except Exception as exc:
                 logger.warning("GitHub fetch failed (%s): %s", github_url, exc)
 
@@ -957,20 +1014,57 @@ async def sync_profile_from_discord(
             or old_profile.get("experience")
             or []
         )
-        def _safe_links(raw_links: Any) -> list[str]:
+        observed_urls: dict[str, str] = {}
+        for raw_u in [
+            *[_normalize_external_url(str(u)) for u in (attachment_bundle.get("links") or [])],
+            *[_normalize_external_url(u) for u in _URL_RE.findall(resume_text or "")],
+            *[u for repo in github_repos for u in (repo.get("links") or [])],
+            *[_normalize_external_url(u) for u in _URL_RE.findall(portfolio_text or "")],
+            *([msg_github] if msg_github else []),
+            *([msg_portfolio] if msg_portfolio else []),
+        ]:
+            u = str(raw_u or "").strip()
+            if u and _is_safe_https_url(u):
+                observed_urls.setdefault(_norm_url_key(u), u)
+
+        def _safe_links(raw_links: Any, allowed: Mapping[str, str] | None = None) -> list[str]:
             out: list[str] = []
             for raw_u in raw_links or []:
                 u = str(raw_u or "").strip()
-                if u and _is_safe_https_url(u) and u not in out:
+                if not u or not _is_safe_https_url(u):
+                    continue
+                if allowed is not None:
+                    key = _norm_url_key(u)
+                    if key not in allowed:
+                        continue
+                    u = allowed[key]
+                if u not in out:
                     out.append(u)
             return out
 
         def _proj_key(name: Any) -> str:
             return re.sub(r"[^a-z0-9]+", "", str(name or "").lower())
 
+        def _find_project_match(
+            projects_list: list[dict[str, Any]],
+            cand_name: str,
+            cand_links: list[str] | None = None,
+        ) -> dict[str, Any] | None:
+            ck = _proj_key(cand_name)
+            cand_link_keys = {_norm_url_key(u) for u in (cand_links or []) if u}
+            for ep in projects_list:
+                ek = _proj_key(ep.get("name"))
+                if ck and ek and (
+                    ek == ck or (min(len(ek), len(ck)) >= 5 and (ek in ck or ck in ek))
+                ):
+                    return ep
+                if cand_link_keys and any(_norm_url_key(u) in cand_link_keys for u in (ep.get("links") or [])):
+                    return ep
+            return None
+
         merged_projects: list[dict[str, Any]] = []
         for cp in parsed_cv.get("projects") or []:
-            entry = {**cp, "links": _safe_links(cp.get("links"))}
+            entry = {**cp, "links": _safe_links(cp.get("links"), allowed=observed_urls)}
             merged_projects.append(entry)
 
         for dp_model in draft.projects:
@@ -979,16 +1073,8 @@ async def sync_profile_from_discord(
             dp_key = _proj_key(dp_name)
             if not dp_name or not dp_key:
                 continue
-            dp_links = _safe_links(dp.get("links"))
-            match = next(
-                (
-                    ep
-                    for ep in merged_projects
-                    if (ek := _proj_key(ep.get("name")))
-                    and (ek == dp_key or (min(len(ek), len(dp_key)) >= 5 and (ek in dp_key or dp_key in ek)))
-                ),
-                None,
-            )
+            dp_links = _safe_links(dp.get("links"), allowed=observed_urls)
+            match = _find_project_match(merged_projects, dp_name, dp_links)
             if match is not None:
                 match_links = list(match.get("links") or [])
                 for u in dp_links:
@@ -1000,6 +1086,53 @@ async def sync_profile_from_discord(
             else:
                 dp["links"] = dp_links
                 merged_projects.append(dp)
+
+        for repo in github_repos:
+            r_name = str(repo.get("name") or "").strip()
+            r_owner = str(repo.get("owner") or "").strip()
+            r_desc = str(repo.get("description") or "").strip()
+            r_topics = list(repo.get("topics") or [])
+            if not r_name or (r_owner and r_name.lower() == r_owner.lower()):
+                continue
+            if not r_desc and not r_topics:
+                continue
+            r_links = _safe_links(repo.get("links"), allowed=observed_urls)
+            r_stack = ", ".join(dict.fromkeys(p for p in [repo.get("language") or "", *r_topics] if p))
+            match = _find_project_match(merged_projects, r_name, r_links)
+            if match is not None:
+                match_links = list(match.get("links") or [])
+                for u in r_links:
+                    if u not in match_links:
+                        match_links.append(u)
+                match["links"] = match_links
+                if not str(match.get("stack") or "").strip() and r_stack:
+                    match["stack"] = r_stack
+            elif r_desc:
+                merged_projects.append(
+                    {
+                        "name": r_name,
+                        "summary": r_desc,
+                        "stack": r_stack,
+                        "highlights": [r_desc],
+                        "links": r_links,
+                    }
+                )
+
+        for op in old_profile.get("projects") or []:
+            if not isinstance(op, dict):
+                continue
+            op_name = str(op.get("name") or "").strip()
+            op_sum = str(op.get("summary") or "").strip()
+            if "private" not in op_name.lower() and "private" not in op_sum.lower():
+                continue
+            if _find_project_match(merged_projects, op_name) is not None:
+                continue
+            merged_projects.append(
+                {
+                    **op,
+                    "links": _safe_links(op.get("links"), allowed=observed_urls),
+                }
+            )
 
         if not merged_projects:
             merged_projects = old_profile.get("projects") or []
@@ -1024,7 +1157,7 @@ async def sync_profile_from_discord(
         )
         merged_claims = _merge_claims_with_parsed_cv(
             [c.model_dump() for c in draft.claims],
-            {**parsed_cv, "projects": merged_projects},
+            {**parsed_cv, "projects": merged_projects, "education": merged_education},
         )
         if not merged_claims:
             merged_claims = [c.model_dump() for c in draft.claims]

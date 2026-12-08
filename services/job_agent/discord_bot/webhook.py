@@ -171,6 +171,7 @@ async def execute_button_action(
         fallback_grounded_bullets,
         fallback_outreach_message,
         generate_cover_letter_with_grounding,
+        generate_tailored_summary_with_grounding,
     )
     from services.job_agent.cv_pdf import (
         build_cover_letter_filename,
@@ -182,6 +183,7 @@ async def execute_button_action(
         flag_evaluation_human,
         get_job_full,
         init_db,
+        save_tailored_summary,
         set_application_status,
     )
     from services.job_agent.discord_bot.digest import (
@@ -213,7 +215,6 @@ async def execute_button_action(
 
             set_application_status(db_path, job_id, "approved", now=now)
             upsert_outreach_draft(db_path, job_id, str(rec["company"]), str(rec["title"]), now=now)
-            await _commit_callback()
 
             attachments: list[tuple[str, bytes, str]] = []
             prof_file = Path(profile_path)
@@ -228,6 +229,14 @@ async def execute_button_action(
                     draft["outreach_message"] = fallback_outreach_message(
                         rec, profile, draft.get("bullets")
                     )
+                if not str(draft.get("tailored_summary") or "").strip():
+                    draft["tailored_summary"] = await generate_tailored_summary_with_grounding(
+                        rec,
+                        profile,
+                        llm_client=llm_client,
+                        env=src_env,
+                    )
+                    save_tailored_summary(db_path, job_id, draft["tailored_summary"], now=now)
                 rec["draft"] = draft
                 cand_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "")
                 pdf_bytes = generate_tailored_cv_pdf(rec, profile, env=src_env)
@@ -259,6 +268,8 @@ async def execute_button_action(
                     candidate_name=cand_name,
                 )
                 attachments.append((cl_filename, cl_bytes, "application/pdf"))
+
+            await _commit_callback()
 
             if bot_token and outreach_channel_id:
                 await send_discord_embeds(

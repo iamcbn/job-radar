@@ -58,16 +58,16 @@ def _pdf_escape(text: str) -> str:
 
 
 def _approx_char_width(ch: str, font_size: float, bold: bool = False) -> float:
-    if ch in "ilI.,;:'!|":
-        factor = 0.28
+    if ch in "ilI.,;:'!|/":
+        factor = 0.30
     elif ch in "fjrt()[]- ":
-        factor = 0.34
+        factor = 0.37
     elif ch in "mwMW@#%&":
         factor = 0.78
     elif ch.isupper():
         factor = 0.66
     else:
-        factor = 0.52
+        factor = 0.555
     if bold:
         factor *= 1.07
     return factor * font_size
@@ -204,22 +204,98 @@ def rank_skills_for_job(skills: list[str], job_text: str) -> list[str]:
     return matched + other
 
 
+_RANK_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "from", "into", "that", "this", "are", "was", "were",
+        "have", "has", "had", "will", "can", "all", "our", "you", "your", "their", "they",
+        "them", "its", "not", "but", "about", "across", "using", "used", "via", "over",
+        "under", "more", "most", "such", "also", "been", "being", "both", "each", "other",
+        "some", "than", "then", "there", "these", "those", "very", "when", "where", "which",
+        "while", "who", "work", "working", "role", "team", "company", "experience", "strong",
+        "skills", "ability", "data", "insights", "actionable", "operational", "decision",
+        "making", "improvement", "customer", "satisfaction", "project", "projects", "system",
+        "systems", "building", "built", "developed", "designed", "progress",
+    }
+)
+_SHORT_TECH_TOKENS = frozenset({"ai", "ml", "bi", "dl", "cv", "go", "r", "c++", "c#"})
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9+#.-]+", (text or "").lower())
+        if (len(tok) >= 3 or tok in _SHORT_TECH_TOKENS) and tok not in _RANK_STOPWORDS
+    }
+
+
+def _term_in_text(term: str, haystack: str, tokens: set[str]) -> bool:
+    clean = term.strip().lower()
+    if not clean:
+        return False
+    return (clean in haystack) if len(clean) >= 3 else (clean in tokens)
+
+
 def _rank_items_by_overlap(
     items: list[Any],
     text_fn: Callable[[Any], str],
     job_text: str,
 ) -> list[Any]:
-    job_tokens = {
-        tok
-        for tok in re.findall(r"[a-z0-9+#.-]+", (job_text or "").lower())
-        if len(tok) >= 3
-    }
+    job_tokens = _content_tokens(job_text)
     scored: list[tuple[int, int, Any]] = []
     for idx, item in enumerate(items):
-        item_tokens = set(re.findall(r"[a-z0-9+#.-]+", text_fn(item).lower()))
+        item_tokens = _content_tokens(text_fn(item))
         scored.append((-len(job_tokens & item_tokens), idx, item))
     scored.sort(key=lambda x: (x[0], x[1]))
     return [item for _, _, item in scored]
+
+
+def rank_projects_for_job(
+    projects: list[dict[str, Any]],
+    job_text: str,
+    *,
+    profile_skills: list[str] | None = None,
+    draft_bullets: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Rank projects by weighted tech-stack/skill hits, normalized token overlap, and draft bullets."""
+    haystack = (job_text or "").lower()
+    job_tokens_all = set(re.findall(r"[a-z0-9+#.-]+", haystack))
+    job_content = _content_tokens(job_text)
+    skill_terms = [
+        part.strip().lower()
+        for raw_skill in (profile_skills or [])
+        for part in re.split(r"[,/|;()]+", str(raw_skill))
+        if part.strip()
+    ]
+    bullets = [str(b).strip() for b in (draft_bullets or []) if str(b).strip()]
+
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+    for idx, proj in enumerate(projects):
+        name = str(proj.get("name") or "")
+        stack = str(proj.get("stack") or "")
+        summary = str(proj.get("summary") or "")
+        highlights = " ".join(str(h) for h in (proj.get("highlights") or []))
+        proj_prose = f"{name} {summary} {highlights}".strip()
+        proj_blob = f"{proj_prose} {stack}".lower()
+        proj_blob_tokens = set(re.findall(r"[a-z0-9+#.-]+", proj_blob))
+        proj_content = _content_tokens(f"{proj_prose} {stack}")
+
+        tech_terms = {
+            part.strip().lower()
+            for part in re.split(r"[,/|;()]+", stack)
+            if part.strip()
+        }
+        for sk in skill_terms:
+            if _term_in_text(sk, proj_blob, proj_blob_tokens):
+                tech_terms.add(sk)
+
+        tech_hits = sum(1 for t in tech_terms if _term_in_text(t, haystack, job_tokens_all))
+        overlap_score = len(job_content & proj_content) / (max(len(proj_content), 4) ** 0.5)
+        bullet_boost = 2.5 if any(_token_overlap_ratio(b, proj_prose) >= 0.40 for b in bullets) else 0.0
+        total_score = tech_hits * 3.0 + overlap_score + bullet_boost
+        scored.append((-total_score, idx, proj))
+
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored]
 
 
 class _PdfCanvas:
@@ -245,11 +321,17 @@ class _PdfCanvas:
         bold: bool = False,
         italic: bool = False,
         gray: float = 0.08,
+        rgb: tuple[float, float, float] | None = None,
     ) -> None:
         font_ref = "/F2" if bold else ("/F3" if italic else "/F1")
         escaped = _pdf_escape(text)
+        color_op = (
+            f"{rgb[0]:.2f} {rgb[1]:.2f} {rgb[2]:.2f} rg"
+            if rgb is not None
+            else f"{gray:.2f} g"
+        )
         self._ops().append(
-            f"BT {font_ref} {font_size:.1f} Tf {gray:.2f} g 1 0 0 1 {x:.2f} {self.y:.2f} Tm ({escaped}) Tj ET"
+            f"BT {font_ref} {font_size:.1f} Tf {color_op} 1 0 0 1 {x:.2f} {self.y:.2f} Tm ({escaped}) Tj ET"
         )
 
     def draw_wrapped(
@@ -363,21 +445,23 @@ class _PdfCanvas:
             self.draw_text(line, indent_x, font_size, bold=False, gray=0.12)
             self.y -= leading
 
-    def draw_link_line(
+    def draw_inline_links(
         self,
-        label: str,
-        urls: list[str],
+        items: list[tuple[str, str | None]],
         *,
+        label: str = "",
         font_size: float = 8.8,
         leading: float = 12.0,
         gray: float = 0.24,
     ) -> None:
-        clean_urls: list[str] = []
-        for raw_u in urls:
-            u = str(raw_u or "").strip()
-            if u.lower().startswith(("http://", "https://")) and u not in clean_urls:
-                clean_urls.append(u)
-        if not clean_urls:
+        clean_items: list[tuple[str, str | None]] = []
+        for raw_txt, raw_uri in items:
+            txt = " ".join(_normalize_ascii(str(raw_txt or "")).split())
+            if not txt:
+                continue
+            uri = str(raw_uri or "").strip() or None
+            clean_items.append((txt, uri))
+        if not clean_items:
             return
         clean_label = " ".join(_normalize_ascii(label).split())
         self.ensure_space(leading)
@@ -391,8 +475,7 @@ class _PdfCanvas:
             self.y -= leading
             self.ensure_space(leading)
 
-        for u in clean_urls:
-            disp = _format_display_link(u) or u
+        for disp, uri in clean_items:
             disp_w = _text_width(disp, font_size, bold=False)
             sep = " | " if on_same_line else ""
             sep_w = _text_width(sep, font_size, bold=False) if sep else 0.0
@@ -405,11 +488,20 @@ class _PdfCanvas:
             if sep:
                 self.draw_text(sep, cursor_x, font_size, bold=False, gray=gray)
                 cursor_x += sep_w
-            self.draw_text(disp, cursor_x, font_size, bold=False, gray=gray)
-            self.page_annots[-1].append(
-                (cursor_x, self.y - 2.0, cursor_x + disp_w, self.y + font_size, u)
+            is_clickable = bool(uri and uri.lower().startswith(("http://", "https://", "mailto:")))
+            self.draw_text(
+                disp,
+                cursor_x,
+                font_size,
+                bold=False,
+                gray=gray,
+                rgb=(0.08, 0.24, 0.52) if is_clickable else None,
             )
-            cursor_x += disp_w
+            if is_clickable and uri is not None:
+                self.page_annots[-1].append(
+                    (cursor_x, self.y - 2.0, cursor_x + disp_w, self.y + font_size, uri)
+                )
+            cursor_x += disp_w + 2.5
             on_same_line = True
         self.y -= leading
 
@@ -494,6 +586,27 @@ def _format_display_link(url: str) -> str:
     return clean.rstrip("/")
 
 
+def _build_contact_items(
+    display_loc: str,
+    profile: Mapping[str, Any],
+    src_env: Mapping[str, str],
+) -> list[tuple[str, str | None]]:
+    items: list[tuple[str, str | None]] = []
+    if display_loc:
+        items.append((display_loc, None))
+    email = str(profile.get("email") or src_env.get("CANDIDATE_EMAIL") or "").strip()
+    if email:
+        items.append((email, f"mailto:{email}"))
+    links = profile.get("links") or {}
+    for key in ("linkedin", "github", "portfolio"):
+        raw_u = str(links.get(key) or "").strip()
+        if not raw_u:
+            continue
+        uri = raw_u if raw_u.lower().startswith(("http://", "https://")) else f"https://{raw_u}"
+        items.append((_format_display_link(uri) or uri, uri))
+    return items
+
+
 def _token_overlap_ratio(a: str, b: str) -> float:
     ta = {t for t in re.findall(r"[a-z0-9+#.-]+", (a or "").lower()) if len(t) >= 3}
     tb = {t for t in re.findall(r"[a-z0-9+#.-]+", (b or "").lower()) if len(t) >= 3}
@@ -555,7 +668,6 @@ def generate_tailored_cv_pdf(
         target_line = " - ".join(p for p in (title, company) if p)
         canvas.draw_wrapped(target_line, font_size=10.0, leading=13.5, bold=True, gray=0.22)
 
-    links = profile.get("links") or {}
     display_loc = str(
         profile.get("display_location")
         or src_env.get("CANDIDATE_DISPLAY_LOCATION")
@@ -563,16 +675,12 @@ def generate_tailored_cv_pdf(
         or src_env.get("CANDIDATE_LOCATION")
         or ""
     ).strip()
-    contact_parts = [
-        display_loc,
-        str(profile.get("email") or src_env.get("CANDIDATE_EMAIL") or "").strip(),
-        _format_display_link(str(links.get("linkedin") or "")),
-        _format_display_link(str(links.get("github") or "")),
-        _format_display_link(str(links.get("portfolio") or "")),
-    ]
-    contact_line = " | ".join(p for p in contact_parts if p)
-    if contact_line:
-        canvas.draw_wrapped(contact_line, font_size=8.6, leading=11.8, bold=False, gray=0.30)
+    canvas.draw_inline_links(
+        _build_contact_items(display_loc, profile, src_env),
+        font_size=8.6,
+        leading=11.8,
+        gray=0.30,
+    )
 
     draft = job_record.get("draft") or {}
     summary = _clean_claim_id_leaks(
@@ -641,14 +749,16 @@ def generate_tailored_cv_pdf(
                     canvas.draw_bullet(h_text)
                 canvas.y -= 3.5
 
-        projects = _rank_items_by_overlap(
+        projects = rank_projects_for_job(
             list(projects_raw),
-            lambda p: f"{p.get('name', '')} {p.get('stack', '')} {p.get('summary', '')} {' '.join(p.get('highlights') or [])}",
             job_text,
+            profile_skills=list(profile.get("skills") or []),
+            draft_bullets=draft_bullets,
         )[:3]
         if projects:
             canvas.section_header("Projects")
             for proj in projects:
+                canvas.ensure_space(68.0)
                 p_name = str(proj.get("name") or "").strip()
                 p_stack = str(proj.get("stack") or "").strip()
                 p_links: list[str] = []
@@ -666,7 +776,13 @@ def generate_tailored_cv_pdf(
                 if p_stack:
                     canvas.draw_labeled_line("Stack:", p_stack, font_size=9.0, leading=12.2, gray=0.22)
                 if p_links:
-                    canvas.draw_link_line("Links:", p_links[:2], font_size=8.8, leading=11.8, gray=0.24)
+                    canvas.draw_inline_links(
+                        [(_format_display_link(u) or u, u) for u in p_links[:2]],
+                        label="Links:",
+                        font_size=8.8,
+                        leading=11.8,
+                        gray=0.24,
+                    )
                 for ph in tailored_p_highlights:
                     canvas.draw_bullet(ph)
                 canvas.y -= 2.5
@@ -757,7 +873,6 @@ def generate_cover_letter_pdf(
     if subtitle:
         canvas.draw_wrapped(subtitle, font_size=10.0, leading=13.5, bold=True, gray=0.22)
 
-    links = profile.get("links") or {}
     display_loc = str(
         profile.get("display_location")
         or src_env.get("CANDIDATE_DISPLAY_LOCATION")
@@ -765,16 +880,12 @@ def generate_cover_letter_pdf(
         or src_env.get("CANDIDATE_LOCATION")
         or ""
     ).strip()
-    contact_parts = [
-        display_loc,
-        str(profile.get("email") or src_env.get("CANDIDATE_EMAIL") or "").strip(),
-        _format_display_link(str(links.get("linkedin") or "")),
-        _format_display_link(str(links.get("github") or "")),
-        _format_display_link(str(links.get("portfolio") or "")),
-    ]
-    contact_line = " | ".join(p for p in contact_parts if p)
-    if contact_line:
-        canvas.draw_wrapped(contact_line, font_size=8.6, leading=11.8, bold=False, gray=0.30)
+    canvas.draw_inline_links(
+        _build_contact_items(display_loc, profile, src_env),
+        font_size=8.6,
+        leading=11.8,
+        gray=0.30,
+    )
 
     canvas.y -= 4.0
     canvas.ensure_space(16.0)

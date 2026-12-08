@@ -90,6 +90,15 @@ class TailoredApplication(BaseModel):
     tailored_summary: str = ""
 
 
+class TailoredSummaryDraft(BaseModel):
+    """Strict LLM schema for on-demand tailored CV Professional Summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tailored_summary: str = Field(..., min_length=1)
+    source_claim_ids: list[str] = Field(default_factory=list)
+
+
 class CoverLetterDraft(BaseModel):
     """Grounded tailored cover letter tied to verified candidate claims and the job description."""
 

@@ -21,6 +21,7 @@ from services.job_agent.schemas import (
     FitExtraction,
     GroundedBullet,
     TailoredApplication,
+    TailoredSummaryDraft,
 )
 from services.private_llm.client import PrivateLLMClient
 
@@ -116,6 +117,96 @@ def fallback_outreach_message(
     return _clean_claim_id_leaks(msg)
 
 
+_BIO_JD_RE = re.compile(
+    r"\b(?:bio(?:chem(?:istry|ist)?|log(?:y|ical)|tech(?:nology)?|informatics|medical|science|sciences)?|"
+    r"clinical|health\s*care|healthcare|medical|pharma(?:ceutical)?|genomics?|proteomics?|protein|"
+    r"wet\s*lab|life\s+sciences?|drug\s+discovery|diagnostics?|patient|hospital|neuroscience|sleep\s+disorder)\b",
+    re.IGNORECASE,
+)
+_OFF_DOMAIN_BIO_RE = re.compile(
+    r"\b(?:biochem(?:istry|ist)?|wet\s*lab|molecular\s+biology)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_bio_jd(job: Mapping[str, Any]) -> bool:
+    blob = f"{job.get('title', '')} {_clean_text(str(job.get('description') or ''))}"
+    return bool(_BIO_JD_RE.search(blob))
+
+
+def _check_off_domain_violations(
+    text: str,
+    job: Mapping[str, Any],
+    profile: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    if not text or _is_bio_jd(job) or not _OFF_DOMAIN_BIO_RE.search(text):
+        return []
+    non_bio_degrees = [
+        str(ed.get("degree") or "").strip()
+        for ed in (profile.get("education") or [])
+        if isinstance(ed, Mapping)
+        and str(ed.get("degree") or "").strip()
+        and not _OFF_DOMAIN_BIO_RE.search(json.dumps(ed, ensure_ascii=False))
+    ]
+    preferred = non_bio_degrees[0] if non_bio_degrees else "the candidate's AI/technical background"
+    return [
+        {
+            "type": "off_domain_background",
+            "detail": (
+                f"Target JD does not ask for biochemistry or biology; omit biochemistry and highlight {preferred} instead."
+            ),
+        }
+    ]
+
+
+def _filter_profile_for_jd(
+    job: Mapping[str, Any],
+    profile: Mapping[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Filter off-domain bio context on non-bio JDs and rank skills/projects by JD relevance."""
+    from services.job_agent.cv_pdf import rank_projects_for_job, rank_skills_for_job
+
+    is_bio = _is_bio_jd(job)
+    job_text = f"{job.get('title', '')}\n{job.get('company', '')}\n{_clean_text(str(job.get('description') or ''))}"
+
+    raw_skills = [str(s).strip() for s in (profile.get("skills") or []) if str(s).strip()]
+    if not is_bio:
+        non_bio_skills = [s for s in raw_skills if not _OFF_DOMAIN_BIO_RE.search(s)]
+        raw_skills = non_bio_skills or raw_skills
+    ranked_skills = rank_skills_for_job(raw_skills, job_text)
+
+    raw_projects = [dict(p) for p in (profile.get("projects") or []) if isinstance(p, Mapping)]
+    ranked_projects = rank_projects_for_job(raw_projects, job_text, profile_skills=ranked_skills)
+
+    raw_edu = [dict(ed) for ed in (profile.get("education") or []) if isinstance(ed, Mapping)]
+    if not is_bio and raw_edu:
+        non_bio_edu = [ed for ed in raw_edu if not _OFF_DOMAIN_BIO_RE.search(json.dumps(ed, ensure_ascii=False))]
+        filtered_edu = non_bio_edu or raw_edu
+    else:
+        filtered_edu = raw_edu
+
+    raw_summary = _clean_claim_id_leaks(str(profile.get("candidate_summary") or ""))
+    include_summary = bool(raw_summary) and (is_bio or not _OFF_DOMAIN_BIO_RE.search(raw_summary))
+
+    profile_ctx: dict[str, Any] = {}
+    display_loc = str(profile.get("display_location") or profile.get("location") or "").strip()
+    if display_loc:
+        profile_ctx["display_location"] = display_loc
+    if include_summary:
+        profile_ctx["candidate_summary"] = raw_summary
+    profile_ctx["education"] = filtered_edu[:3]
+    profile_ctx["skills"] = ranked_skills[:25]
+    profile_ctx["experience"] = list(profile.get("experience") or [])[:4]
+    profile_ctx["projects"] = ranked_projects[:4]
+
+    claims_list = [{"id": cid, "text": text} for cid, text in extract_profile_claims(dict(profile)).items()]
+    if not is_bio and claims_list:
+        non_bio_claims = [c for c in claims_list if not _OFF_DOMAIN_BIO_RE.search(c["text"])]
+        claims_list = non_bio_claims or claims_list
+
+    return profile_ctx, claims_list
+
+
 def build_tailor_messages(
     job: dict[str, Any],
     profile: dict[str, Any],
@@ -123,7 +214,7 @@ def build_tailor_messages(
     retry_feedback: str | None = None,
 ) -> list[dict[str, str]]:
     """Build TailorAgent prompt requiring claim-grounded bullets, 3-sentence outreach, and LinkedIn query."""
-    claims = [{"id": cid, "text": text} for cid, text in extract_profile_claims(profile).items()]
+    profile_ctx, claims = _filter_profile_for_jd(job, profile)
     desc = str(job.get("description") or "")[:3000]
     missing = fit.missing_skills if fit else []
 
@@ -132,6 +223,7 @@ def build_tailor_messages(
         f"Target role: {job.get('title', '')}",
         f"Missing skills to avoid claiming: {', '.join(missing) or 'none'}",
         f"Description:\n{desc}",
+        f"Candidate education & top projects:\n{json.dumps({'education': profile_ctx['education'], 'projects': profile_ctx['projects']}, ensure_ascii=False)}",
         f"Verified candidate claims (ONLY source of metrics/facts):\n{json.dumps(claims, ensure_ascii=False)}",
     ]
     if retry_feedback:
@@ -183,11 +275,14 @@ def validate_tailor_output(
         profile,
         allowed_context_text=allowed_ctx,
     )
+    summary_ctx = f"{allowed_ctx} {_clean_text(str(job.get('description') or ''))[:1000]}"
     summary_violations = (
-        check_outreach_grounding(cleaned_summary, [], profile, allowed_context_text=allowed_ctx)
+        check_outreach_grounding(cleaned_summary, [], profile, allowed_context_text=summary_ctx)
         if cleaned_summary
         else []
     )
+    if cleaned_summary:
+        summary_violations.extend(_check_off_domain_violations(cleaned_summary, job, profile))
     return valid_bullets, cleaned_outreach, cleaned_summary, bullet_violations, outreach_violations, summary_violations
 
 
@@ -266,6 +361,8 @@ async def tailor_job_with_grounding(
         last_valid_bullets = fallback_grounded_bullets(job, profile, limit=4)
     if not last_outreach:
         last_outreach = fallback_outreach_message(job, profile, last_valid_bullets)
+    if not last_summary:
+        last_summary = fallback_tailored_summary(job, profile)
     return TailorResult(
         bullets=last_valid_bullets,
         outreach_message=last_outreach,
@@ -423,23 +520,14 @@ async def generate_cover_letter_with_grounding(
     location = str(job.get("location") or "").strip()
     display_loc = str(profile.get("display_location") or profile.get("location") or "").strip()
     clean_desc = _clean_text(str(job.get("description") or ""))[:3500]
-    claims_list = [{"id": cid, "text": text} for cid, text in claims_map.items()]
+    profile_ctx, claims_list = _filter_profile_for_jd(job, profile)
     allowed_ctx = f"{company} {title} {display_loc} {clean_desc[:1000]}"
-
-    profile_ctx = {
-        "display_location": display_loc,
-        "candidate_summary": _clean_claim_id_leaks(str(profile.get("candidate_summary") or "")),
-        "skills": list(profile.get("skills") or [])[:25],
-        "experience": list(profile.get("experience") or [])[:4],
-        "projects": list(profile.get("projects") or [])[:4],
-        "education": list(profile.get("education") or [])[:3],
-    }
 
     system = (
         "Write a tailored, professional cover letter in strict JSON matching CoverLetterDraft.\n"
         "- Ground the letter strictly in the candidate's CV/profile experience, projects, skills, and the job description.\n"
         "- Write 3 concise, high-signal paragraphs (~220-320 words total):\n"
-        "  1. Why this specific role/company and how the candidate's core background fits the JD.\n"
+        "  1. Why this specific role/company and how the candidate's core background (and most relevant degree from education when appropriate) fits the JD.\n"
         "  2. Concrete, relevant experience & project evidence mapped directly to the JD's requirements.\n"
         "  3. Work readiness (referencing display_location if provided) and polite call to action.\n"
         "- STRICT ZERO-FABRICATION NUMBER RULE: NEVER write any digit, number, or percentage (0-9, %) "
@@ -495,6 +583,7 @@ async def generate_cover_letter_with_grounding(
                 dict(profile),
                 allowed_context_text=allowed_ctx,
             )
+            violations.extend(_check_off_domain_violations(joined, job, profile))
             if len(paragraphs) < 2:
                 violations.append({"type": "too_short", "detail": "Provide 2-4 non-empty paragraphs."})
 
@@ -516,3 +605,134 @@ async def generate_cover_letter_with_grounding(
     fb = fallback_cover_letter(job, profile)
     fb["grounding_failed"] = True
     return fb
+
+
+def fallback_tailored_summary(
+    job: Mapping[str, Any],
+    profile: Mapping[str, Any],
+) -> str:
+    """Build a deterministic 2-sentence grounded CV Professional Summary filtered to JD relevance."""
+    profile_ctx, _ = _filter_profile_for_jd(job, profile)
+    title = str(job.get("title") or "Data Scientist & ML Engineer").strip()
+    skills = [str(s).strip() for s in (profile_ctx.get("skills") or [])[:4] if str(s).strip()]
+    exp_list = [e for e in (profile_ctx.get("experience") or []) if isinstance(e, Mapping)]
+    edu_list = [e for e in (profile_ctx.get("education") or []) if isinstance(e, Mapping)]
+    proj_list = [p for p in (profile_ctx.get("projects") or []) if isinstance(p, Mapping)]
+
+    parts: list[str] = []
+    if exp_list:
+        role = str(exp_list[0].get("role") or "").strip()
+        co = str(exp_list[0].get("company") or "").strip()
+        exp_phrase = f"{role} at {co}".strip() if (role and co) else (role or co)
+    else:
+        exp_phrase = ""
+
+    lead = f"Applied Data & ML practitioner targeting {title}" if title else "Applied Data & ML practitioner"
+    if exp_phrase:
+        lead += f" with experience as {exp_phrase}"
+    if skills:
+        lead += f" across {', '.join(skills)}"
+    parts.append(_clean_claim_id_leaks(lead).rstrip(".") + ".")
+
+    second_bits: list[str] = []
+    if edu_list:
+        deg = str(edu_list[0].get("degree") or "").strip()
+        inst = str(edu_list[0].get("institution") or "").strip()
+        if deg:
+            second_bits.append(f"Pursuing {deg}" + (f" at {inst}" if inst else "") if "master" in deg.lower() else deg)
+    if proj_list:
+        p_name = str(proj_list[0].get("name") or "").strip()
+        if p_name:
+            second_bits.append(f"hands-on delivery on {p_name}")
+    if second_bits:
+        parts.append(_clean_claim_id_leaks(" and ".join(second_bits)).rstrip(".") + ".")
+    return " ".join(p for p in parts if p).strip()
+
+
+async def generate_tailored_summary_with_grounding(
+    job: Mapping[str, Any],
+    profile: Mapping[str, Any],
+    *,
+    llm_client: PrivateLLMClient | None = None,
+    model: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Generate a tailored, claim-grounded 2-3 sentence CV Professional Summary with deterministic fallback."""
+    src_env = env if env is not None else os.environ
+    llm_url = (src_env.get("PRIVATE_LLM_URL") or src_env.get("OPENAI_BASE_URL") or "").strip()
+    llm_key = (src_env.get("PRIVATE_LLM_API_KEY") or src_env.get("OPENAI_API_KEY") or "").strip()
+    profile_ctx, claims_list = _filter_profile_for_jd(job, profile)
+    if not claims_list or (llm_client is None and (not llm_url or not llm_key)):
+        return fallback_tailored_summary(job, profile)
+
+    resolved_model = (
+        model or src_env.get("PRIVATE_LLM_MODEL") or src_env.get("OPENAI_MODEL") or "Qwen/Qwen2.5-14B-Instruct-AWQ"
+    ).strip()
+    company = str(job.get("company") or "").strip()
+    title = str(job.get("title") or "").strip()
+    display_loc = str(profile.get("display_location") or profile.get("location") or "").strip()
+    clean_desc = _clean_text(str(job.get("description") or ""))[:2500]
+    allowed_ctx = f"{company} {title} {display_loc} {clean_desc[:1000]}"
+
+    system = (
+        "Write a concise 2-3 sentence CV Professional Summary tailored to this JD in strict JSON matching TailoredSummaryDraft.\n"
+        "- Ground strictly in Candidate Profile and Verified candidate claims.\n"
+        "- STRICT ZERO-FABRICATION NUMBER RULE: NEVER write any digit, number, or percentage (0-9, %) "
+        "unless that exact token appears verbatim in Verified candidate claims or the job description/title/company.\n"
+        "- RELEVANCE FILTER: Highlight only skills, experience, projects, degrees, and domains that directly reinforce the target JD — omit unrelated academic majors/degrees or prior domains.\n"
+        "- NEVER include claim IDs, 'claim_id', or phone numbers."
+    )
+
+    owns_llm = llm_client is None
+    client = llm_client or PrivateLLMClient(base_url=llm_url, api_key=llm_key, max_concurrency=2)
+    retry_feedback: str | None = None
+    try:
+        for attempt in range(2):
+            user_parts = [
+                f"Company: {company}",
+                f"Target Role: {title}",
+                f"Job Description:\n{clean_desc}",
+                f"Candidate Profile:\n{json.dumps(profile_ctx, ensure_ascii=False)}",
+                f"Verified candidate claims (ONLY source of metrics/facts):\n{json.dumps(claims_list, ensure_ascii=False)}",
+            ]
+            if retry_feedback:
+                user_parts.append(
+                    "PREVIOUS SUMMARY FAILED VALIDATION. Fix these exact issues:\n" + retry_feedback
+                )
+            try:
+                raw = await client.complete_json(
+                    model=resolved_model,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": "\n\n".join(user_parts)},
+                    ],
+                    schema=TailoredSummaryDraft,
+                    temperature=0.1,
+                    max_tokens=300,
+                    extra_body=_extra_body_for(resolved_model),
+                )
+                draft = TailoredSummaryDraft.model_validate_json(raw)
+            except (ValidationError, ValueError, Exception) as exc:
+                logger.warning("TailoredSummary attempt %d failed for %s: %s", attempt + 1, company, exc)
+                if attempt == 0:
+                    retry_feedback = f"Previous response was invalid ({type(exc).__name__}). Return strict valid JSON."
+                    continue
+                break
+
+            summary_text = _clean_claim_id_leaks(draft.tailored_summary)
+            violations = check_outreach_grounding(
+                summary_text,
+                draft.source_claim_ids,
+                dict(profile),
+                allowed_context_text=allowed_ctx,
+            )
+            violations.extend(_check_off_domain_violations(summary_text, job, profile))
+            if not violations and summary_text:
+                return summary_text
+            if attempt == 0:
+                retry_feedback = "; ".join(v["detail"] for v in violations[:6])
+    finally:
+        if owns_llm:
+            await client.aclose()
+
+    return fallback_tailored_summary(job, profile)

@@ -792,6 +792,15 @@ def _build_profile_messages(
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
+_LOW_SIGNAL_REPO_RE = re.compile(
+    r"(?:\.github\.io$|^skills-[a-z0-9-]+|"
+    r"\b(?:my\s+clone\s+repository|clone\s+repo(?:sitory)?|portfolio\s+website|"
+    r"config\s+files\s+for\s+my\s+github|penguin[- ]?clustering|penguin\s+species|"
+    r"titanic\s+(?:survival|dataset)|iris\s+dataset)\b)",
+    re.IGNORECASE,
+)
+
+
 def _merge_claims_with_parsed_cv(
     draft_claims: list[dict[str, Any]],
     parsed_cv: dict[str, Any],
@@ -1020,6 +1029,13 @@ async def sync_profile_from_discord(
             if val:
                 new_profile[contact_key] = val
 
+        local_loc = str(old_profile.get("local_location") or "").strip()
+        parsed_loc = str(parsed_cv.get("location") or "").strip()
+        if parsed_loc and "utc" not in parsed_loc.lower() and "gmt" not in parsed_loc.lower() and "overlap" not in parsed_loc.lower():
+            local_loc = parsed_loc
+        if local_loc:
+            new_profile["local_location"] = local_loc
+
         clean_summary = str(
             parsed_cv.get("candidate_summary")
             or (draft.candidate_summary if draft else "")
@@ -1130,6 +1146,9 @@ async def sync_profile_from_discord(
                 if not str(match.get("stack") or "").strip() and str(dp.get("stack") or "").strip():
                     match["stack"] = str(dp["stack"]).strip()
             else:
+                dp_summary = str(dp.get("summary") or "").strip()
+                if _LOW_SIGNAL_REPO_RE.search(dp_name) or _LOW_SIGNAL_REPO_RE.search(dp_summary):
+                    continue
                 dp["links"] = dp_links
                 merged_projects.append(dp)
 
@@ -1153,7 +1172,7 @@ async def sync_profile_from_discord(
                 match["links"] = match_links
                 if not str(match.get("stack") or "").strip() and r_stack:
                     match["stack"] = r_stack
-            elif r_desc:
+            elif r_desc and not _LOW_SIGNAL_REPO_RE.search(r_name) and not _LOW_SIGNAL_REPO_RE.search(r_desc):
                 merged_projects.append(
                     {
                         "name": r_name,

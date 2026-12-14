@@ -335,11 +335,17 @@ class TargetingConfig:
         )
         max_years = int(targeting.get("max_required_years", 4 if exclude_senior else 99))
 
-        target_kw = tuple(
-            str(x).strip().lower()
-            for x in (targeting.get("target_role_keywords") or _DEFAULT_TARGET_ROLE_KEYWORDS)
-            if str(x).strip()
+        target_kw = (
+            tuple(
+                str(x).strip().lower()
+                for x in (targeting.get("target_role_keywords") or _DEFAULT_TARGET_ROLE_KEYWORDS)
+                if str(x).strip()
+            )
+            if targeting.get("target_role_keywords") or not profile.get("positioning_tiers")
+            else extract_target_role_terms(profile)
         )
+        if targeting.get("target_role_keywords") and profile.get("positioning_tiers"):
+            target_kw = tuple(dict.fromkeys([*target_kw, *extract_target_role_terms({"positioning_tiers": profile.get("positioning_tiers")})]))
         unrelated_kw = tuple(
             str(x).strip().lower()
             for x in (targeting.get("unrelated_dept_keywords") or _DEFAULT_UNRELATED_DEPT_KEYWORDS)
@@ -406,6 +412,102 @@ class RuleResult:
     auth_tag: str
     rule_flags: list[str]
     eligible: bool
+
+
+_GENERIC_SINGLE_ROLE_WORDS = frozenset(
+    {
+        "scientist", "analyst", "engineer", "research", "researcher",
+        "science", "specialist", "associate", "intern", "internship",
+        "fellow", "fellowship", "graduate", "trainee", "data",
+    }
+)
+_SENIORITY_PREFIX_RE = re.compile(
+    r"^(?:junior|associate|entry[-\s]?level|entry|senior|sr\.?|lead|staff|principal|graduate|trainee)\s+",
+    re.IGNORECASE,
+)
+
+# First two entries cover clinical lab and clinical care professions (used to gate wet-lab JD checks).
+_SPECIALIST_PROFESSION_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:"
+        r"med(?:ical)?\s+lab(?:oratory)?(?:\s+(?:scientist|science|tech(?:nician|nologist)?|intern))?|"
+        r"clinical\s+lab(?:oratory)?(?:\s+(?:scientist|science|tech(?:nician|nologist)?|intern))?|"
+        r"clinical\s+scientist|\bmls\b|\bmlscn\b|"
+        r"lab(?:oratory)?\s+(?:scientist|technician|technologist)|"
+        r"phlebotomist|microbiologist|pathologist|hematologist|histotechnologist|cytotechnologist|wet\s*lab"
+        r")\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:"
+        r"pharmacist|pharmacy\s+tech(?:nician)?|registered\s+nurse|staff\s+nurse|nursing\s+officer|"
+        r"medical\s+officer|physician|surgeon|dentist|optometrist|physiotherapist|radiographer|"
+        r"radiologist|sonographer|veterinarian|medical\s+science\s+liaison|"
+        r"clinical\s+research\s+(?:coordinator|nurse)"
+        r")\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:tax|billing|payroll|claims|kyc|aml|compliance|credit\s+control|loan|procurement|"
+        r"purchasing|hris|workday|help\s*desk|service\s+desk|soc|cyber\s*security|infosec|"
+        r"quality\s+control|qc|food\s+safety)\s+analyst\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:food|soil|environmental|agricultural|polymer|materials|formulation)\s+scientist\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def extract_target_role_terms(profile: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Extract target role keywords and positioning tier titles from profile, falling back to defaults."""
+    if not profile:
+        return _DEFAULT_TARGET_ROLE_KEYWORDS
+    raw: list[str] = []
+    targeting = profile.get("targeting") or {}
+    raw.extend(str(x) for x in (targeting.get("target_role_keywords") or []))
+    for tier in profile.get("positioning_tiers") or []:
+        if isinstance(tier, Mapping):
+            raw.extend(str(x) for x in (tier.get("target_roles") or []))
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        for chunk in re.split(r"[/,()]+", item):
+            term = " ".join(chunk.split()).strip()
+            for variant in (term, _SENIORITY_PREFIX_RE.sub("", term).strip()):
+                low = variant.lower()
+                if len(low) >= 2 and low not in seen:
+                    seen.add(low)
+                    out.append(low)
+    return tuple(out) if out else _DEFAULT_TARGET_ROLE_KEYWORDS
+
+
+def compile_specific_target_regex(target_terms: Sequence[str]) -> re.Pattern[str] | None:
+    """Build a word-boundary regex from user target terms excluding ultra-generic single words."""
+    specific = [t for t in target_terms if t.strip().lower() not in _GENERIC_SINGLE_ROLE_WORDS]
+    return _compile_terms_regex(specific)
+
+
+def user_targets_clinical_profession(target_terms: Sequence[str]) -> bool:
+    """Return True when the user's own target roles include clinical lab or clinical care professions."""
+    blob = " | ".join(target_terms)
+    return any(pat.search(blob) for pat in _SPECIALIST_PROFESSION_RES[:2])
+
+
+def is_off_target_role_title(
+    title: str,
+    target_terms: Sequence[str] | None = None,
+) -> bool:
+    """Return True when title belongs to a specialist profession absent from the user's target search."""
+    t = title or ""
+    terms = tuple(target_terms) if target_terms is not None else _DEFAULT_TARGET_ROLE_KEYWORDS
+    specific_re = compile_specific_target_regex(terms)
+    if specific_re is not None and specific_re.search(t):
+        return False
+    target_blob = " | ".join(terms)
+    return any(pat.search(t) and not pat.search(target_blob) for pat in _SPECIALIST_PROFESSION_RES)
 
 
 def _clean_text(text: str) -> str:
@@ -483,7 +585,9 @@ def apply_rules(
             flags.append("seniority:too_senior")
 
     unrelated_re = _compile_terms_regex(cfg.unrelated_dept_keywords)
-    if unrelated_re is not None and unrelated_re.search(title):
+    if (unrelated_re is not None and unrelated_re.search(title)) or is_off_target_role_title(
+        title, cfg.target_role_keywords
+    ):
         flags.append("role:unrelated_dept")
 
     target_re = _compile_terms_regex(cfg.target_role_keywords)

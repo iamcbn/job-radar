@@ -1731,3 +1731,451 @@ def test_cover_letter_and_summary_enforce_candidate_language_on_german_jd():
     assert "I am writing to express my interest" in " ".join(cl_fb["paragraphs"])
     assert cl_de["grounding_failed"] is False
     assert "Ich bin sehr begeistert" in " ".join(cl_de["paragraphs"])
+
+
+def test_cover_letter_and_summary_reject_unverified_swe_degree_tense_and_location():
+    from services.job_agent.agents.tailor_agent import (
+        _check_unverified_claims,
+        _filter_profile_for_jd,
+        generate_cover_letter_with_grounding,
+        generate_tailored_summary_with_grounding,
+    )
+    from services.job_agent.schemas import CoverLetterDraft, TailoredSummaryDraft
+
+    profile = {
+        "name": "Jane Doe",
+        "display_location": "UTC+1 (UK/EU overlap)",
+        "candidate_summary": "Data Scientist with a background in biochemistry.",
+        "skills": ["Python", "FastAPI", "Git"],
+        "education": [
+            {
+                "degree": "Master of Information Technology (Specialisation in AI)",
+                "institution": "Open Tech University",
+                "status": "In View",
+            }
+        ],
+        "experience": [
+            {
+                "role": "RMS System Analyst",
+                "company": "GridWatch",
+                "highlights": ["Built Python automation systems."],
+            }
+        ],
+        "projects": [{"name": "Media Recommender", "stack": "Python, FastAPI", "summary": "Two-stage retrieval API."}],
+        "claims": [
+            {"id": "work_grid_01", "category": "experience", "text": "Built Python automation systems at GridWatch."},
+            {"id": "edu_mtu_01", "category": "education", "text": "Master of Information Technology (Specialisation in AI) at Open Tech University."},
+        ],
+    }
+    tim_job = {
+        "company": "Tim&Co",
+        "title": "AI Engineer / Full-Stack Developer (m/w/d)",
+        "location": "Germany (Remote)",
+        "description": "Cloud-based SaaS platform using Python and FastAPI.",
+    }
+
+    ctx, _ = _filter_profile_for_jd(tim_job, profile)
+    assert ctx["candidate_roles"] == ["RMS System Analyst"]
+    assert ctx["display_location"] == "UTC+1 (UK/EU overlap)"
+
+    bad_text = (
+        "As someone with a Master of Information Technology (Specialisation in AI), I am applying for the AI Engineer / Full-Stack Developer role. "
+        "My background in AI and software engineering aligns with your SaaS platform. "
+        "I am prepared to work remotely within Germany."
+    )
+    v_types = {v["type"] for v in _check_unverified_claims(bad_text, tim_job, profile)}
+    assert v_types == {"unverified_discipline", "in_progress_degree", "unverified_location"}
+
+    ok_text = "I am excited to apply for the AI Engineer / Full-Stack Developer role while pursuing a Master of Information Technology (AI) from UTC+1."
+    assert _check_unverified_claims(ok_text, tim_job, profile) == []
+    swe_profile = {**profile, "experience": [{"role": "Software Engineer", "company": "Acme"}]}
+    assert all(v["type"] != "unverified_discipline" for v in _check_unverified_claims(bad_text, tim_job, swe_profile))
+
+    cl_attempts = 0
+    sum_attempts = 0
+    retry_feedbacks: list[str] = []
+
+    def llm_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal cl_attempts, sum_attempts
+        body = json.loads(req.content.decode("utf-8"))
+        sys_prompt = body["messages"][0]["content"]
+        user_prompt = body["messages"][1]["content"]
+        if "PREVIOUS" in user_prompt:
+            retry_feedbacks.append(user_prompt)
+        if "CoverLetterDraft" in sys_prompt:
+            cl_attempts += 1
+            draft = CoverLetterDraft(
+                greeting="Dear Hiring Team,",
+                paragraphs=[
+                    (
+                        "As someone with a Master of Information Technology (Specialisation in AI), my background in AI and software engineering aligns with Tim&Co."
+                        if cl_attempts == 1
+                        else "Currently pursuing a Master of Information Technology (Specialisation in AI) alongside my role as RMS System Analyst, I bring applied AI and Python experience to Tim&Co."
+                    ),
+                    (
+                        "I am prepared to work remotely within Germany."
+                        if cl_attempts == 1
+                        else "Operating remotely from UTC+1 (UK/EU overlap), I look forward to contributing to your team."
+                    ),
+                ],
+                closing="Sincerely,",
+                source_claim_ids=["work_grid_01", "edu_mtu_01"],
+            )
+            return httpx.Response(200, json={"choices": [{"message": {"content": draft.model_dump_json()}}]})
+        sum_attempts += 1
+        sd = TailoredSummaryDraft(
+            tailored_summary=(
+                "AI specialist with a background in software engineering and with a Master of Information Technology."
+                if sum_attempts == 1
+                else "RMS System Analyst pursuing Master of Information Technology (Specialisation in AI) with Python and FastAPI experience."
+            ),
+            source_claim_ids=["work_grid_01", "edu_mtu_01"],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": sd.model_dump_json()}}]})
+
+    async def _run():
+        async with PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(llm_handler)) as llm:
+            cl = await generate_cover_letter_with_grounding(tim_job, profile, llm_client=llm)
+            sm = await generate_tailored_summary_with_grounding(tim_job, profile, llm_client=llm)
+            return cl, sm
+
+    cl_res, sm_res = asyncio.run(_run())
+    assert cl_attempts == 2
+    assert sum_attempts == 2
+    assert cl_res["grounding_failed"] is False
+    joined_cl = " ".join(cl_res["paragraphs"])
+    assert "software engineering" not in joined_cl.lower()
+    assert "within Germany" not in joined_cl
+    assert "Currently pursuing" in joined_cl
+    assert "software engineering" not in sm_res.lower()
+    assert "pursuing Master of Information Technology" in sm_res
+    assert len(retry_feedbacks) == 2
+
+
+def test_fintech_domestic_job_filters_biochem_protein_junk_and_timezone(tmp_path: Path):
+    import io
+    from pypdf import PdfReader
+    from services.job_agent.agents.tailor_agent import (
+        _filter_profile_for_jd,
+        _is_bio_jd,
+        _is_local_domestic_job,
+        fallback_cover_letter,
+        generate_cover_letter_with_grounding,
+        validate_cached_summary,
+    )
+    from services.job_agent.cv_pdf import generate_cover_letter_pdf, generate_tailored_cv_pdf
+    from services.job_agent.db import get_job_full, init_db, save_evaluations_and_drafts, upsert_jobs
+    from services.job_agent.discord_bot.chat_assistant import execute_slash_command
+    from services.job_agent.profile_sync import sync_profile_from_discord
+    from services.job_agent.schemas import CoverLetterDraft, NormalizedJob, TailoredSummaryDraft
+
+    fin_job = {
+        "job_id": 420,
+        "company": "FinPay",
+        "title": "Data Analyst - Credit",
+        "location": "Toronto, Canada",
+        "description": (
+            "FinPay builds modern credit and payment tools. Support credit product lifecycle, "
+            "portfolio performance metrics, A/B tests, SQL data extraction, Python statistical analysis, "
+            "and analytical reports or dashboards. "
+            "Benefits Why join FinPay? Group life insurance, Medical insurance, Employee wellness app."
+        ),
+    }
+    bio_job = {
+        "company": "BioGen",
+        "title": "Bioinformatics Data Scientist",
+        "description": "Analyze clinical patient outcomes, proteomics, and protein embeddings.",
+    }
+    assert _is_bio_jd(fin_job) is False
+    assert _is_bio_jd(bio_job) is True
+
+    profile = {
+        "name": "Jane Doe",
+        "location": "UTC-5 (EST overlap)",
+        "work_authorization": {"citizenship": "Canada"},
+        "candidate_summary": "Data and ML Scientist with a background in biochemistry building AI systems.",
+        "skills": ["Python", "SQL", "Power BI", "Biochemistry", "Healthcare Analytics", "Fintech Data Patterns"],
+        "skill_groups": {
+            "Languages & Libraries": ["Python", "SQL", "Scikit-learn"],
+            "Data & BI Tools": ["Power BI", "Excel"],
+            "Domain Knowledge": ["Healthcare Analytics", "Biomedical Data", "Biochemistry", "Fintech Data Patterns"],
+        },
+        "education": [
+            {"degree": "Master of Information Technology (Specialisation in AI)", "institution": "Open Tech University", "status": "In View"},
+            {"degree": "BSc Biochemistry", "institution": "State University", "status": "Completed"},
+        ],
+        "experience": [
+            {
+                "role": "Remote Monitoring System (RMS) Analyst",
+                "company": "GridWatch",
+                "period": "Jun 2024 - Present",
+                "highlights": [
+                    "Built an automation system that captures and classifies faults with 85% efficiency, reducing detection time by 80%.",
+                ],
+            },
+            {
+                "role": "Data Analyst Intern",
+                "company": "MetricLab",
+                "period": "Jan 2023 - Jun 2023",
+                "highlights": [
+                    "Developed analytical solutions using SQL and Power BI to solve business problems and present KPIs to stakeholders.",
+                ],
+            },
+        ],
+        "projects": [
+            {
+                "name": "Media Recommendation System",
+                "stack": "Python, FastAPI, PostgreSQL",
+                "summary": "Two-stage neural retrieval pipeline with FastAPI and PostgreSQL.",
+                "links": ["https://github.com/janedoe/media-recommender"],
+            },
+            {
+                "name": "protein-vector-eval",
+                "stack": "Python",
+                "summary": "Evaluates compression of ESM-2 protein embeddings using SCOPe dataset.",
+                "links": ["https://github.com/janedoe/protein-vector-eval"],
+            },
+            {
+                "name": "Analyzing Hotel Guest Experience",
+                "stack": "Power BI",
+                "summary": "Analyzed guest trends and KPIs for operational decision-making.",
+                "links": ["https://github.com/janedoe/hotel-analysis"],
+            },
+            {
+                "name": "janedoe.github.io",
+                "stack": "HTML",
+                "summary": "Portfolio website",
+                "links": ["https://github.com/janedoe/janedoe.github.io"],
+            },
+            {
+                "name": "skills-github-pages",
+                "stack": "",
+                "summary": "My clone repository",
+                "links": ["https://github.com/janedoe/skills-github-pages"],
+            },
+        ],
+        "claims": [
+            {"id": "proj_protein_01", "category": "project", "text": "Evaluates ESM-2 protein embeddings on SCOPe dataset."},
+            {"id": "work_grid_01", "category": "work_experience", "text": "Built an automation system that captures and classifies faults with 85% efficiency, reducing detection time by 80%."},
+            {"id": "work_met_01", "category": "work_experience", "text": "Developed analytical solutions using SQL and Power BI to solve business problems and present KPIs to stakeholders."},
+            {"id": "edu_mtu_01", "category": "education", "text": "Master of Information Technology (Specialisation in AI) | Open Tech University | In View"},
+        ],
+    }
+
+    assert _is_local_domestic_job(fin_job, profile) is True
+    ctx, filtered_claims = _filter_profile_for_jd(fin_job, profile)
+    assert ctx.get("same_country_role") is True
+    assert "UTC-5" not in str(ctx.get("display_location") or "")
+    assert "candidate_summary" not in ctx
+    assert "Biochemistry" not in ctx["skills"]
+    proj_names = [p["name"] for p in ctx["projects"]]
+    assert "protein-vector-eval" not in proj_names
+    assert "janedoe.github.io" not in proj_names
+    assert "skills-github-pages" not in proj_names
+    assert "Analyzing Hotel Guest Experience" in proj_names
+    assert all("protein" not in c["text"].lower() and "biochem" not in c["text"].lower() for c in filtered_claims)
+
+    stale_bio_summary = "Experienced Data Scientist with a strong background in biochemistry."
+    assert validate_cached_summary(stale_bio_summary, fin_job, profile) is False
+    stale_tz_summary = "Data Analyst operating in UTC-5 with Python and SQL."
+    assert validate_cached_summary(stale_tz_summary, fin_job, profile) is False
+
+    cv_bytes = generate_tailored_cv_pdf(fin_job, profile)
+    cv_text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(cv_bytes)).pages)
+    assert "UTC-5" not in cv_text
+    assert "protein-vector-eval" not in cv_text
+    assert "janedoe.github.io" not in cv_text
+    assert "Analyzing Hotel Guest Experience" in cv_text
+    assert "Fintech Data Patterns" in cv_text
+    assert "Healthcare Analytics" not in cv_text
+    assert "Biomedical Data" not in cv_text
+
+    fb_cl = fallback_cover_letter(fin_job, profile)
+    fb_joined = " ".join(fb_cl["paragraphs"])
+    assert "UTC-5" not in fb_joined
+    assert "biochemistry" not in fb_joined.lower()
+
+    cl_attempts = 0
+    seen_user_prompts: list[str] = []
+
+    def llm_cl_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal cl_attempts
+        body = json.loads(req.content.decode("utf-8"))
+        sys_p = body["messages"][0]["content"]
+        usr_p = body["messages"][1]["content"]
+        seen_user_prompts.append(usr_p)
+        if "CoverLetterDraft" in sys_p:
+            cl_attempts += 1
+            if cl_attempts == 1:
+                draft = CoverLetterDraft(
+                    greeting="Dear Hiring Manager,",
+                    paragraphs=[
+                        "As someone with a background in biochemistry, I am excited about FinPay.",
+                        "I am prepared to work in the UTC-5 timezone.",
+                    ],
+                    closing="Sincerely,",
+                    source_claim_ids=["work_grid_01"],
+                )
+            else:
+                draft = CoverLetterDraft(
+                    greeting="Dear Hiring Manager,",
+                    paragraphs=[
+                        "At GridWatch and MetricLab, I built SQL and Power BI KPI reporting and automated Python fault analytics aligned with FinPay's mission.",
+                        "I built an automation system with 85% efficiency, reducing detection time by 80%, and delivered SQL and Power BI solutions for stakeholders.",
+                        "I look forward to contributing to FinPay's Credit team.",
+                    ],
+                    closing="Sincerely,",
+                    source_claim_ids=["work_grid_01", "work_met_01"],
+                )
+            return httpx.Response(200, json={"choices": [{"message": {"content": draft.model_dump_json()}}]})
+        sd = TailoredSummaryDraft(
+            tailored_summary="Data Analyst with SQL, Power BI, and Python automation experience reducing detection time by 80%.",
+            source_claim_ids=["work_grid_01", "work_met_01"],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": sd.model_dump_json()}}]})
+
+    async def _run_cl():
+        async with PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(llm_cl_handler)) as llm:
+            return await generate_cover_letter_with_grounding(
+                fin_job,
+                profile,
+                llm_client=llm,
+                user_instructions="Incorporate FinPay's values and highlight SQL + Power BI.",
+            )
+
+    cl_res = asyncio.run(_run_cl())
+    assert cl_attempts == 2
+    assert cl_res["grounding_failed"] is False
+    assert any("Incorporate FinPay's values" in p for p in seen_user_prompts)
+    cl_pdf_text = "\n".join(
+        p.extract_text() or "" for p in PdfReader(io.BytesIO(generate_cover_letter_pdf(fin_job, profile, cl_res))).pages
+    )
+    assert "UTC-5" not in cl_pdf_text
+    assert "biochemistry" not in cl_pdf_text.lower()
+
+    db_path = str(tmp_path / "fin_ask.db")
+    init_db(db_path)
+    upsert_jobs(
+        [
+            NormalizedJob(
+                source="workable",
+                external_id="fin-1",
+                url="https://apply.workable.com/j/FIN123",
+                company="FinPay",
+                title="Data Analyst - Credit",
+                location="Toronto, Canada",
+                is_remote=False,
+                description=fin_job["description"],
+            )
+        ],
+        db_path=db_path,
+    )
+    with sqlite3.connect(db_path) as conn:
+        jid = int(conn.execute("SELECT id FROM jobs").fetchone()[0])
+    save_evaluations_and_drafts(
+        db_path,
+        [
+            {
+                "job_id": jid,
+                "trust_score": 85,
+                "trust_category": "legit",
+                "fit_score": 75,
+                "auth_tag": "keep_remote",
+                "route": ROUTE_PATH_A,
+                "safe_comp_label": "Undisclosed",
+                "draft": {
+                    "bullets": [],
+                    "outreach_message": "",
+                    "linkedin_search_query": '"Data Analyst" "FinPay"',
+                    "tailored_summary": stale_bio_summary,
+                },
+            }
+        ],
+    )
+    prof_path = tmp_path / "profile.json"
+    prof_path.write_text(json.dumps(profile), encoding="utf-8")
+    cl_attempts = 0
+    seen_user_prompts.clear()
+
+    def dc_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "ok"})
+
+    async def _run_ask():
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(dc_handler)) as dc,
+            PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(llm_cl_handler)) as llm,
+        ):
+            return await execute_slash_command(
+                "ask",
+                {
+                    "question": "I need a CV and cover letter for #1 showing my strongest SQL feats and FinPay's values",
+                    "job_id": jid,
+                    "attach_cv": True,
+                    "attach_cover_letter": True,
+                },
+                "c1",
+                "tok-fin",
+                db_path=db_path,
+                profile_path=prof_path,
+                llm_client=llm,
+                discord_client=dc,
+                env={"DISCORD_APPLICATION_ID": "app-1", "DISCORD_BOT_TOKEN": "tok-1"},
+            )
+
+    ask_res = asyncio.run(_run_ask())
+    assert ask_res["attached_cv"] is True
+    assert ask_res["attached_cover_letter"] is True
+    updated = get_job_full(db_path, jid)
+    assert updated is not None and "biochemistry" not in updated["draft"]["tailored_summary"].lower()
+    assert any("strongest SQL feats and FinPay's values" in p for p in seen_user_prompts)
+
+    def sync_dc(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "/messages" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "m_junk_1",
+                        "content": "!profile https://github.com/janedoe",
+                        "attachments": [
+                            {"filename": "cv.txt", "url": "https://cdn.discordapp.com/1/cv.txt", "size": 50}
+                        ],
+                    }
+                ],
+            )
+        if url.startswith("https://cdn.discordapp.com/"):
+            return httpx.Response(200, text="JANE DOE\nToronto, Canada | jane@example.com\nSKILLS\nPython, SQL\n")
+        if url.startswith("https://api.github.com/users/janedoe/repos"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"name": "janedoe.github.io", "description": "Portfolio website", "language": "HTML", "topics": [], "stargazers_count": 0, "fork": False, "html_url": "https://github.com/janedoe/janedoe.github.io"},
+                    {"name": "skills-github-pages", "description": "My clone repository", "language": "", "topics": [], "stargazers_count": 0, "fork": False, "html_url": "https://github.com/janedoe/skills-github-pages"},
+                    {"name": "media-recommender", "description": "Two-stage neural recommender", "language": "Python", "topics": ["fastapi"], "stargazers_count": 3, "fork": False, "html_url": "https://github.com/janedoe/media-recommender"},
+                ],
+            )
+        return httpx.Response(404)
+
+    async def _run_sync():
+        sync_prof_path = tmp_path / "sync_profile.json"
+        sync_prof_path.write_text(json.dumps({"profile_version": 1, "skills": ["Python"]}), encoding="utf-8")
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(sync_dc)) as dc,
+            PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]}))) as llm,
+        ):
+            await sync_profile_from_discord(
+                profile_path=str(sync_prof_path),
+                llm_client=llm,
+                http_client=dc,
+                env={"DISCORD_BOT_TOKEN": "tok", "DISCORD_CHAT_CHANNEL_ID": "c1"},
+                post_summary=False,
+            )
+        return json.loads(sync_prof_path.read_text(encoding="utf-8"))
+
+    synced = asyncio.run(_run_sync())
+    assert synced["local_location"] == "Toronto, Canada"
+    synced_names = {p["name"] for p in synced["projects"]}
+    assert "media-recommender" in synced_names
+    assert "janedoe.github.io" not in synced_names
+    assert "skills-github-pages" not in synced_names

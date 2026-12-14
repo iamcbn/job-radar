@@ -343,3 +343,106 @@ def test_app_imports_cleanly():
     assert hasattr(app_module, "run_sourcing")
     assert hasattr(app_module, "collect_and_store")
     assert hasattr(app_module, "mcp_endpoint")
+
+
+def test_new_ats_and_remote_board_parsers():
+    from services.job_agent.sources.personio import parse_personio
+    from services.job_agent.sources.remote_boards import (
+        parse_himalayas,
+        parse_hn_hiring,
+        parse_jooble,
+        parse_jsearch,
+        parse_remoteok,
+        parse_weworkremotely_rss,
+        parse_workingnomads,
+    )
+    from services.job_agent.sources.smartrecruiters import parse_smartrecruiters
+    from services.job_agent.sources.teamtailor import parse_teamtailor_rss
+
+    sr_jobs = parse_smartrecruiters(
+        [
+            {
+                "id": "sr-1",
+                "name": "Junior Data Scientist",
+                "location": {"fullLocation": "London, United Kingdom", "remote": False},
+                "releasedDate": "2026-12-10T10:00:00Z",
+                "jobAd": {"sections": {"jobDescription": {"text": "<p>Python &amp; SQL</p>"}}},
+            }
+        ],
+        "Wise",
+        slug="Wise",
+    )
+    assert len(sr_jobs) == 1
+    assert sr_jobs[0].source == "smartrecruiters"
+    assert sr_jobs[0].url == "https://jobs.smartrecruiters.com/Wise/sr-1"
+    assert "Python & SQL" in sr_jobs[0].description
+
+    p_xml = b"""<workzag-jobs><position>
+      <id>101</id><name>ML Engineer</name><office>Berlin</office>
+      <additionalOffices><office>Remote</office></additionalOffices>
+      <jobDescriptionCombined><![CDATA[<p>PyTorch and RAG.</p>]]></jobDescriptionCombined>
+      <createdAt>2026-12-09T08:00:00+00:00</createdAt>
+      <applyUrl>https://acme.jobs.personio.de/job/101</applyUrl>
+    </position></workzag-jobs>"""
+    p_jobs = parse_personio(p_xml, "Acme", slug="acme")
+    assert len(p_jobs) == 1 and p_jobs[0].source == "personio" and p_jobs[0].is_remote is True
+
+    tt_xml = b"""<rss version="2.0" xmlns:tt="https://teamtailor.com/locations"><channel><item>
+      <title>AI Scientist</title><link>https://modulai.teamtailor.com/jobs/1</link>
+      <guid>tt-1</guid><remoteStatus>fully</remoteStatus>
+      <description>&lt;p&gt;Build ML systems.&lt;/p&gt;</description>
+      <tt:locations><tt:location><tt:city>Stockholm</tt:city><tt:country>Sweden</tt:country></tt:location></tt:locations>
+    </item></channel></rss>"""
+    tt_jobs = parse_teamtailor_rss(tt_xml, "Modulai")
+    assert len(tt_jobs) == 1 and tt_jobs[0].source == "teamtailor" and tt_jobs[0].is_remote is True
+
+    him_jobs = parse_himalayas(
+        {
+            "jobs": [
+                {
+                    "title": "Data Scientist",
+                    "companyName": "WorldCo",
+                    "applicationLink": "https://himalayas.app/jobs/1",
+                    "locationRestrictions": [],
+                    "minSalary": 80000,
+                    "maxSalary": 100000,
+                    "currency": "USD",
+                    "salaryPeriod": "annual",
+                    "pubDate": "1796908129",
+                    "excerpt": "Python ML",
+                }
+            ]
+        }
+    )
+    assert len(him_jobs) == 1 and him_jobs[0].location == "Remote - Worldwide"
+    assert him_jobs[0].raw_salary_text == "USD 80000-100000/annual"
+
+    rok_jobs = parse_remoteok(
+        [
+            {"legal": "Terms"},
+            {"id": "55", "position": "ML Engineer", "company": "OkCo", "url": "https://remoteok.com/55", "location": "", "salary_min": 90000, "salary_max": 120000},
+        ]
+    )
+    assert len(rok_jobs) == 1 and rok_jobs[0].location == "Remote - Worldwide"
+
+    wn_jobs = parse_workingnomads(
+        [{"url": "https://wn.com/1", "title": "Data Engineer", "company_name": "NomadCo", "location": "Anywhere", "description": "<p>SQL</p>"}]
+    )
+    assert len(wn_jobs) == 1 and wn_jobs[0].location == "Remote - Worldwide"
+
+    wwr_xml = b"""<rss version="2.0"><channel><item>
+      <title>Acme: Junior ML Engineer</title><link>https://weworkremotely.com/jobs/1</link>
+      <region>Anywhere in the World</region><category>Programming</category>
+      <description>&lt;p&gt;PyTorch and FastAPI.&lt;/p&gt;</description>
+    </item></channel></rss>"""
+    wwr_jobs = parse_weworkremotely_rss(wwr_xml)
+    assert len(wwr_jobs) == 1 and wwr_jobs[0].company == "Acme" and "PyTorch and FastAPI." in wwr_jobs[0].description
+
+    hn_jobs = parse_hn_hiring(
+        {"children": [{"id": 999, "created_at": "2026-12-01T16:00:00Z", "text": "AcmeAI | Junior ML Engineer | Remote (Worldwide) | $120k<p>Build RAG evals.</p>"}]}
+    )
+    assert len(hn_jobs) == 1 and hn_jobs[0].company == "AcmeAI" and hn_jobs[0].is_remote is True
+
+    js_jobs = parse_jsearch({"data": [{"job_id": "js1", "job_title": "Data Scientist", "employer_name": "JCo", "job_apply_link": "https://ex.com/j", "job_is_remote": True, "job_description": "Python"}]})
+    jb_jobs = parse_jooble({"jobs": [{"id": "jb1", "title": "Data Analyst", "company": "BCo", "location": "Remote", "link": "https://ex.com/b", "snippet": "SQL"}]})
+    assert len(js_jobs) == 1 and len(jb_jobs) == 1

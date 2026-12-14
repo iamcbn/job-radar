@@ -11,8 +11,10 @@ import httpx
 
 from services.job_agent.agents.comp_router import ROUTE_PATH_C
 from services.job_agent.agents.tailor_agent import (
+    fallback_grounded_bullets,
     generate_cover_letter_with_grounding,
     generate_tailored_summary_with_grounding,
+    validate_cached_summary,
 )
 from services.job_agent.cv_pdf import (
     build_cover_letter_filename,
@@ -698,17 +700,30 @@ async def execute_slash_command(
 
             async def _build_tailored_cv_attachment(target_job: dict[str, Any]) -> tuple[str, bytes, str]:
                 draft = dict(target_job.get("draft") or {})
-                if not str(draft.get("tailored_summary") or "").strip():
+                if not draft.get("bullets"):
+                    draft["bullets"] = [
+                        b.model_dump() for b in fallback_grounded_bullets(target_job, profile, limit=4)
+                    ]
+                cached_summary = str(draft.get("tailored_summary") or "").strip()
+                wants_custom_focus = bool(
+                    re.search(
+                        r"\b(?:highlight|focus|emphasize|incorporate|values?|ideology|strongest)\b",
+                        question,
+                        re.IGNORECASE,
+                    )
+                )
+                if not validate_cached_summary(cached_summary, target_job, profile) or wants_custom_focus:
                     summary = await generate_tailored_summary_with_grounding(
                         target_job,
                         profile,
                         llm_client=llm_client,
                         model=model_id,
                         env=src_env,
+                        user_instructions=question,
                     )
                     draft["tailored_summary"] = summary
-                    target_job["draft"] = draft
                     save_tailored_summary(db_path, int(target_job["job_id"]), summary, now=ref_now)
+                target_job["draft"] = draft
                 cand_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "")
                 pdf_bytes = generate_tailored_cv_pdf(target_job, profile, env=src_env)
                 fname = build_tailored_cv_filename(
@@ -730,6 +745,7 @@ async def execute_slash_command(
                     llm_client=llm_client,
                     model=model_id,
                     env=src_env,
+                    user_instructions=question,
                 )
                 cl_bytes = generate_cover_letter_pdf(
                     target,

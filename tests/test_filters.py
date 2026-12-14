@@ -143,9 +143,26 @@ def test_seniority_and_role_filters():
     assert senior_yrs.eligible is False
     assert "seniority:too_senior" in senior_yrs.rule_flags
 
-    for title in ("Junior ML Engineer", "Data Science Intern", "Analytics Engineer"):
+    for title in ("Junior ML Engineer", "Data Science Intern", "Analytics Engineer", "Clinical Data Scientist", "Bioinformatics Scientist"):
         res = apply_rules(title=title, location="Remote - Worldwide", is_remote=True, config=cfg)
         assert res.eligible is True
+
+    for bad_title in ("Medical Laboratory Scientist", "Med Lab Science Intern", "Pharmacist", "KYC Analyst"):
+        bad = apply_rules(title=bad_title, location="Remote - Worldwide", is_remote=True, config=cfg)
+        assert bad.eligible is False
+        assert "role:unrelated_dept" in bad.rule_flags
+
+    custom_lab_cfg = TargetingConfig.from_profile(
+        {"targeting": {"target_role_keywords": ["medical laboratory"]}}
+    )
+    assert apply_rules(title="Medical Laboratory Scientist", location="Remote - Worldwide", is_remote=True, config=custom_lab_cfg).eligible is True
+
+    tier_only_mls_cfg = TargetingConfig.from_profile(
+        {"positioning_tiers": [{"tier": 1, "name": "Diagnostics", "target_roles": ["Medical Laboratory Scientist", "Clinical Scientist", "MLS"]}]}
+    )
+    assert apply_rules(title="Medical Laboratory Scientist", location="Remote - Worldwide", is_remote=True, config=tier_only_mls_cfg).eligible is True
+    assert apply_rules(title="Clinical Scientist", location="Remote - Worldwide", is_remote=True, config=tier_only_mls_cfg).eligible is True
+    assert apply_rules(title="Data Scientist", location="Remote - Worldwide", is_remote=True, config=tier_only_mls_cfg).eligible is False
 
 
 def test_scam_flags():

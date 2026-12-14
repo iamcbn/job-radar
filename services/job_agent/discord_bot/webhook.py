@@ -172,6 +172,7 @@ async def execute_button_action(
         fallback_outreach_message,
         generate_cover_letter_with_grounding,
         generate_tailored_summary_with_grounding,
+        validate_cached_summary,
     )
     from services.job_agent.cv_pdf import (
         build_cover_letter_filename,
@@ -229,7 +230,7 @@ async def execute_button_action(
                     draft["outreach_message"] = fallback_outreach_message(
                         rec, profile, draft.get("bullets")
                     )
-                if not str(draft.get("tailored_summary") or "").strip():
+                if not validate_cached_summary(str(draft.get("tailored_summary") or ""), rec, profile):
                     draft["tailored_summary"] = await generate_tailored_summary_with_grounding(
                         rec,
                         profile,

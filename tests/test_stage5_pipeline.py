@@ -446,3 +446,32 @@ def test_end_to_end_pipeline_dry_run_to_sqlite(tmp_path: Path):
     assert telemetry["dropped_low_trust"] == 1
     assert telemetry["tailored"] == 1
     assert telemetry["grounding_failures"] == 0
+
+
+def test_penalize_off_target_clinical_role():
+    from services.job_agent.agents.fit_agent import penalize_off_target_role_fit
+
+    med_lab = {"title": "Medical Laboratory Scientist", "description": "Hematology and specimen collection."}
+    inflated = _fit(fit_score=84, decision="apply_path_a", rationale="Strong healthcare background.")
+    penalized = penalize_off_target_role_fit(med_lab, inflated, profile=_sample_profile())
+    assert penalized.fit_score == 25
+    assert penalized.decision == "skip"
+    assert "Penalty" in penalized.rationale
+
+    mls_profile = {
+        "positioning_tiers": [
+            {"tier": 1, "name": "Diagnostics", "target_roles": ["Medical Laboratory Scientist", "Clinical Scientist", "MLS"]}
+        ],
+        "skills": ["Hematology", "MLSCN", "Phlebotomy"],
+    }
+    kept = penalize_off_target_role_fit(
+        {"title": "Medical Laboratory Scientist", "description": "Hematology, phlebotomy, and MLSCN diagnostics."},
+        _fit(fit_score=84, decision="apply_path_a"),
+        profile=mls_profile,
+    )
+    assert kept.fit_score == 84
+    assert kept.decision == "apply_path_a"
+
+    bio_ml = {"title": "Bioinformatics Data Scientist", "description": "PyTorch protein modeling."}
+    kept = penalize_off_target_role_fit(bio_ml, inflated, profile=_sample_profile())
+    assert kept.fit_score == 84

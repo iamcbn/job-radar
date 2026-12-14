@@ -7,9 +7,18 @@ from typing import Any, Callable, Mapping
 
 from services.job_agent.agents.comp_router import ROUTE_PATH_B, ROUTE_PATH_C
 from services.job_agent.agents.tailor_agent import (
+    _EMBEDDING_JD_RE,
+    _JUNK_PROJECT_RE,
+    _OFF_DOMAIN_BIO_RE,
+    _OFF_DOMAIN_CLINICAL_RE,
+    _OFF_DOMAIN_PROTEIN_RE,
+    _OFF_DOMAIN_SKILL_RE,
     _clean_claim_id_leaks,
+    _is_bio_jd,
+    _is_local_domestic_job,
     fallback_cover_letter,
     fallback_grounded_bullets,
+    is_bio_jd_text,
 )
 
 _GRAD_OR_FELLOW_RE = re.compile(
@@ -168,18 +177,40 @@ def build_cover_letter_filename(
     return f"{stem[:76]}.pdf"
 
 
+_GENERIC_SKILL_WORDS = frozenset(
+    {
+        "data", "tools", "patterns", "systems", "analytics", "learning", "knowledge",
+        "science", "engineering", "models", "model", "based", "analysis", "managed",
+        "basic", "advanced",
+    }
+)
+_BI_JD_RE = re.compile(
+    r"\b(?:dashboards?|analytical\s+reports?|business\s+intelligence|kpis?|reporting|power\s*bi|tableau|looker)\b",
+    re.IGNORECASE,
+)
+_BI_TOOL_RE = re.compile(r"\b(?:power\s*bi|tableau|looker|excel)\b", re.IGNORECASE)
+_GENERIC_TECH_TERMS = frozenset({"python", "git", "git & github", "github", "jupyter notebook", "html", "css", "excel"})
+
+
+def _is_skill_match(skill: str, haystack: str, tokens: set[str]) -> bool:
+    parts = [p.strip().lower() for p in re.split(r"[/,()]+", skill) if p.strip()]
+    if any((part in haystack if len(part) >= 3 else part in tokens) for part in parts):
+        return True
+    for part in parts:
+        if " " in part:
+            for word in re.findall(r"[a-z0-9+#.-]+", part):
+                if len(word) >= 4 and word not in _GENERIC_SKILL_WORDS:
+                    if re.search(rf"\b{re.escape(word)}\b", haystack):
+                        return True
+    if skill.strip().lower() in {"power bi", "tableau", "looker", "excel"} and _BI_JD_RE.search(haystack):
+        return True
+    return False
+
+
 def _skill_match_count(skills: list[str], job_text: str) -> int:
     haystack = (job_text or "").lower()
     tokens = set(re.findall(r"[a-z0-9+#.-]+", haystack))
-    hits = 0
-    for raw in skills:
-        skill = str(raw).strip()
-        if not skill:
-            continue
-        parts = [p.strip().lower() for p in re.split(r"[/,()]+", skill) if p.strip()]
-        if any((part in haystack if len(part) >= 3 else part in tokens) for part in parts):
-            hits += 1
-    return hits
+    return sum(1 for raw in skills if str(raw).strip() and _is_skill_match(str(raw).strip(), haystack, tokens))
 
 
 def rank_skills_for_job(skills: list[str], job_text: str) -> list[str]:
@@ -192,12 +223,7 @@ def rank_skills_for_job(skills: list[str], job_text: str) -> list[str]:
         skill = str(raw).strip()
         if not skill:
             continue
-        parts = [p.strip().lower() for p in re.split(r"[/,()]+", skill) if p.strip()]
-        is_hit = any(
-            (part in haystack if len(part) >= 3 else part in tokens)
-            for part in parts
-        )
-        if is_hit:
+        if _is_skill_match(skill, haystack, tokens):
             matched.append(skill)
         else:
             other.append(skill)
@@ -255,9 +281,15 @@ def rank_projects_for_job(
     *,
     profile_skills: list[str] | None = None,
     draft_bullets: list[str] | None = None,
+    is_bio_jd: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """Rank projects by weighted tech-stack/skill hits, normalized token overlap, and draft bullets."""
+    """Rank projects by weighted tech-stack/skill hits, domain alignment, and draft bullets."""
     haystack = (job_text or "").lower()
+    bio_jd = is_bio_jd_text(job_text) if is_bio_jd is None else is_bio_jd
+    allow_embed = bool(_EMBEDDING_JD_RE.search(haystack))
+    allow_clinical = bio_jd or bool(re.search(r"\b(?:streamlit|shap|health|clinical|medical)\b", haystack))
+    bi_jd = bool(_BI_JD_RE.search(haystack))
+
     job_tokens_all = set(re.findall(r"[a-z0-9+#.-]+", haystack))
     job_content = _content_tokens(job_text)
     skill_terms = [
@@ -288,14 +320,60 @@ def rank_projects_for_job(
             if _term_in_text(sk, proj_blob, proj_blob_tokens):
                 tech_terms.add(sk)
 
-        tech_hits = sum(1 for t in tech_terms if _term_in_text(t, haystack, job_tokens_all))
+        matched_tech = [t for t in tech_terms if _term_in_text(t, haystack, job_tokens_all)]
+        tech_hits = len(matched_tech)
+        specialized_hits = sum(1 for t in matched_tech if t not in _GENERIC_TECH_TERMS)
         overlap_score = len(job_content & proj_content) / (max(len(proj_content), 4) ** 0.5)
         bullet_boost = 2.5 if any(_token_overlap_ratio(b, proj_prose) >= 0.40 for b in bullets) else 0.0
-        total_score = tech_hits * 3.0 + overlap_score + bullet_boost
+        bi_boost = 3.0 if (bi_jd and _BI_TOOL_RE.search(f"{stack} {proj_prose}")) else 0.0
+
+        penalty = 0.0
+        if _JUNK_PROJECT_RE.search(f"{name} {summary}"):
+            penalty += 6.0
+        if not bio_jd and specialized_hits == 0:
+            if not allow_embed and _OFF_DOMAIN_PROTEIN_RE.search(proj_blob):
+                penalty += 6.0
+            elif _OFF_DOMAIN_BIO_RE.search(proj_blob):
+                penalty += 5.0
+            if not allow_clinical and _OFF_DOMAIN_CLINICAL_RE.search(proj_blob):
+                penalty += 2.5
+
+        total_score = tech_hits * 3.0 + overlap_score + bullet_boost + bi_boost - penalty
         scored.append((-total_score, idx, proj))
 
     scored.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in scored]
+
+
+def select_projects_for_cv(
+    projects: list[dict[str, Any]],
+    job_text: str,
+    *,
+    profile_skills: list[str] | None = None,
+    draft_bullets: list[str] | None = None,
+    is_bio_jd: bool | None = None,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Rank projects and drop junk/off-domain repos when sufficient relevant projects exist."""
+    bio_jd = is_bio_jd_text(job_text) if is_bio_jd is None else is_bio_jd
+    ranked = rank_projects_for_job(
+        projects,
+        job_text,
+        profile_skills=profile_skills,
+        draft_bullets=draft_bullets,
+        is_bio_jd=bio_jd,
+    )
+    allow_embed = bool(_EMBEDDING_JD_RE.search((job_text or "").lower()))
+    filtered: list[dict[str, Any]] = []
+    for proj in ranked:
+        blob = f"{proj.get('name', '')} {proj.get('summary', '')} {proj.get('stack', '')} {' '.join(proj.get('highlights') or [])}"
+        if _JUNK_PROJECT_RE.search(blob):
+            continue
+        if not bio_jd and not allow_embed and _OFF_DOMAIN_PROTEIN_RE.search(blob):
+            continue
+        filtered.append(proj)
+    chosen = filtered if len(filtered) >= 2 else (filtered or ranked)
+    return chosen[:limit]
 
 
 class _PdfCanvas:
@@ -647,16 +725,47 @@ def _tailor_highlights_inplace(
     return promoted + remaining
 
 
+def _resolve_header_location(
+    job_record: Mapping[str, Any],
+    profile: Mapping[str, Any],
+    src_env: Mapping[str, str],
+) -> str:
+    """Resolve CV/cover-letter header location: real city on domestic roles, display_location on remote roles."""
+    display_loc = str(
+        profile.get("display_location")
+        or src_env.get("CANDIDATE_DISPLAY_LOCATION")
+        or profile.get("location")
+        or src_env.get("CANDIDATE_LOCATION")
+        or ""
+    ).strip()
+    if _is_local_domestic_job(job_record, profile):
+        local_loc = str(profile.get("local_location") or "").strip()
+        if local_loc:
+            return local_loc
+        if (
+            display_loc
+            and "utc+" not in display_loc.lower()
+            and "gmt+" not in display_loc.lower()
+            and "overlap" not in display_loc.lower()
+        ):
+            return display_loc
+        return ""
+    return display_loc
+
+
 def generate_tailored_cv_pdf(
     job_record: dict[str, Any],
     profile: dict[str, Any],
     env: Mapping[str, str] | None = None,
 ) -> bytes:
     """Render an ATS-friendly single-column tailored CV PDF from verified profile data + job draft."""
+    from services.job_agent.agents.tailor_agent import fallback_tailored_summary
+
     src_env = env if env is not None else os.environ
     title = str(job_record.get("title") or "").strip()
     company = str(job_record.get("company") or "").strip()
     job_text = f"{title}\n{company}\n{job_record.get('description') or ''}"
+    is_bio = _is_bio_jd(job_record)
 
     canvas = _PdfCanvas()
 
@@ -669,13 +778,7 @@ def generate_tailored_cv_pdf(
         target_line = " - ".join(p for p in (title, company) if p)
         canvas.draw_wrapped(target_line, font_size=10.0, leading=13.5, bold=True, gray=0.22)
 
-    display_loc = str(
-        profile.get("display_location")
-        or src_env.get("CANDIDATE_DISPLAY_LOCATION")
-        or profile.get("location")
-        or src_env.get("CANDIDATE_LOCATION")
-        or ""
-    ).strip()
+    display_loc = _resolve_header_location(job_record, profile, src_env)
     canvas.draw_inline_links(
         _build_contact_items(display_loc, profile, src_env),
         font_size=8.6,
@@ -684,9 +787,13 @@ def generate_tailored_cv_pdf(
     )
 
     draft = job_record.get("draft") or {}
-    summary = _clean_claim_id_leaks(
-        str(draft.get("tailored_summary") or profile.get("candidate_summary") or "").strip()
-    )
+    summary = _clean_claim_id_leaks(str(draft.get("tailored_summary") or "").strip())
+    if not summary:
+        cand_sum = _clean_claim_id_leaks(str(profile.get("candidate_summary") or "").strip())
+        if cand_sum and (is_bio or not _OFF_DOMAIN_BIO_RE.search(cand_sum)):
+            summary = cand_sum
+        elif cand_sum or profile.get("experience") or profile.get("skills"):
+            summary = fallback_tailored_summary(job_record, profile)
     if summary:
         canvas.section_header("Professional Summary")
         canvas.draw_wrapped(summary, font_size=9.5, leading=13.0)
@@ -714,6 +821,11 @@ def generate_tailored_cv_pdf(
         scored_groups: list[tuple[int, int, str, list[str]]] = []
         for idx, (group_name, group_items) in enumerate(skill_groups.items()):
             items = [str(s).strip() for s in (group_items or []) if str(s).strip()]
+            if not is_bio:
+                items = [
+                    s for s in items
+                    if not _OFF_DOMAIN_BIO_RE.search(s) and not _OFF_DOMAIN_SKILL_RE.search(s)
+                ]
             if not items:
                 continue
             ranked_group = rank_skills_for_job(items, job_text)
@@ -723,7 +835,13 @@ def generate_tailored_cv_pdf(
         for _, _, group_name, ranked_group in scored_groups:
             canvas.draw_labeled_line(f"{group_name}:", ", ".join(ranked_group))
     else:
-        ranked_skills = rank_skills_for_job([str(s) for s in (profile.get("skills") or [])], job_text)
+        raw_flat_skills = [str(s).strip() for s in (profile.get("skills") or []) if str(s).strip()]
+        if not is_bio:
+            raw_flat_skills = [
+                s for s in raw_flat_skills
+                if not _OFF_DOMAIN_BIO_RE.search(s) and not _OFF_DOMAIN_SKILL_RE.search(s)
+            ] or raw_flat_skills
+        ranked_skills = rank_skills_for_job(raw_flat_skills, job_text)
         if ranked_skills:
             canvas.section_header("Technical Skills")
             canvas.draw_wrapped(", ".join(ranked_skills), font_size=9.3, leading=12.8)
@@ -750,12 +868,14 @@ def generate_tailored_cv_pdf(
                     canvas.draw_bullet(h_text)
                 canvas.y -= 3.5
 
-        projects = rank_projects_for_job(
+        projects = select_projects_for_cv(
             list(projects_raw),
             job_text,
             profile_skills=list(profile.get("skills") or []),
             draft_bullets=draft_bullets,
-        )[:3]
+            is_bio_jd=is_bio,
+            limit=3,
+        )
         if projects:
             canvas.section_header("Projects")
             for proj in projects:
@@ -874,13 +994,7 @@ def generate_cover_letter_pdf(
     if subtitle:
         canvas.draw_wrapped(subtitle, font_size=10.0, leading=13.5, bold=True, gray=0.22)
 
-    display_loc = str(
-        profile.get("display_location")
-        or src_env.get("CANDIDATE_DISPLAY_LOCATION")
-        or profile.get("location")
-        or src_env.get("CANDIDATE_LOCATION")
-        or ""
-    ).strip()
+    display_loc = _resolve_header_location(job_record, profile, src_env)
     canvas.draw_inline_links(
         _build_contact_items(display_loc, profile, src_env),
         font_size=8.6,

@@ -3,16 +3,68 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
+from services.job_agent.filters.rules import (
+    _clean_text,
+    compile_specific_target_regex,
+    extract_target_role_terms,
+    is_off_target_role_title,
+    user_targets_clinical_profession,
+)
 from services.job_agent.schemas import FitExtraction
-from services.private_llm.client import PrivateLLMClient
+from services.private_llm.client import PrivateLLMClient, extra_body_for
 
 logger = logging.getLogger(__name__)
 
+_NON_DS_CLINICAL_JD_RE = re.compile(
+    r"\b(?:medical\s+lab(?:oratory)?\s+scien\w*|med\s+lab\s+scien\w*|"
+    r"mlscn|medical\s+laboratory\s+science\s+council|hematology|phlebotomy|"
+    r"histopathology|urinalysis|specimen\s+collection|dispensary|ward\s+rounds|"
+    r"clinical\s+nursing|patient\s+bedside)\b",
+    re.IGNORECASE,
+)
+_DS_ML_JD_SIGNAL_RE = re.compile(
+    r"\b(?:machine\s+learning|data\s+scien\w*|pytorch|scikit-learn|xgboost|lightgbm|"
+    r"deep\s+learning|bioinformatics|computational\s+biology|predictive\s+model\w*|"
+    r"sql\s+queries|power\s+bi|nlp|llm|rag)\b",
+    re.IGNORECASE,
+)
 
-def _extra_body_for(model: str) -> dict[str, Any] | None:
-    return {"chat_template_kwargs": {"enable_thinking": False}} if "qwen3" in model.lower() else None
+
+def penalize_off_target_role_fit(
+    job: dict[str, Any],
+    fit: FitExtraction,
+    profile: dict[str, Any] | None = None,
+) -> FitExtraction:
+    """Clamp fit scores for roles outside the candidate's configured target search."""
+    title = str(job.get("title") or "")
+    desc = _clean_text(str(job.get("description") or ""))
+    target_terms = extract_target_role_terms(profile)
+    skills = [str(x).strip() for x in ((profile or {}).get("skills") or []) if len(str(x).strip()) >= 2]
+    jd_signal_re = (
+        compile_specific_target_regex([*target_terms, *skills])
+        if profile is not None
+        else _DS_ML_JD_SIGNAL_RE
+    )
+    title_off_target = is_off_target_role_title(title, target_terms)
+    body_wetlab_only = (
+        not user_targets_clinical_profession(target_terms)
+        and bool(_NON_DS_CLINICAL_JD_RE.search(f"{title} {desc}"))
+        and not bool(jd_signal_re and jd_signal_re.search(f"{title} {desc}"))
+    )
+    if not (title_off_target or body_wetlab_only):
+        return fit
+    if fit.fit_score <= 25 and fit.decision == "skip":
+        return fit
+    return fit.model_copy(
+        update={
+            "fit_score": min(fit.fit_score, 25),
+            "decision": "skip",
+            "rationale": f"{fit.rationale} [Penalty: off-target role outside candidate target search]".strip(),
+        }
+    )
 
 
 def build_fit_messages(job: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, str]]:
@@ -65,6 +117,10 @@ def build_fit_messages(job: dict[str, Any], profile: dict[str, Any]) -> list[dic
         "Score candidate-role fit, work authorization, disclosed JD compensation, and Path B upside signals. "
         "Return valid JSON matching the schema.\n"
         f"- Candidate positioning tiers: {tier_summary}.\n"
+        "- Strict role-alignment rule: Score strictly against the candidate's target_roles in positioning_tiers — "
+        "never award high fit scores to a different profession just because of degree, company sector, or keyword overlap "
+        "(e.g., if targeting Data Science/ML, score wet-lab MLS/nursing/pharmacy roles low; if targeting Clinical/Medical Laboratory Science, "
+        "score matching clinical/MLS roles normally).\n"
         "- Score 80-100 when closely aligned with top priority tiers and priority_sectors; "
         "70-85 for strong core target matches, internships, or research fellowships; "
         "45-69 for stretch roles; 0-40 for off-target roles.\n"
@@ -102,7 +158,9 @@ async def _score_one_fit(
             max_tokens=768,
             extra_body=extra_body,
         )
-        return FitExtraction.model_validate_json(raw)
+        return penalize_off_target_role_fit(
+            job, FitExtraction.model_validate_json(raw), profile=profile
+        )
     except Exception as exc:
         logger.warning("FitAgent failed for job %s (%s): %s", job.get("id"), job.get("title"), exc)
         return None
@@ -117,7 +175,7 @@ async def score_fit_batch(
     """Score role fit concurrently for trust-passing jobs via PrivateLLMClient's semaphore."""
     if not jobs:
         return []
-    extra_body = _extra_body_for(model)
+    extra_body = extra_body_for(model)
     return list(
         await asyncio.gather(
             *(_score_one_fit(job, profile, client, model, extra_body) for job in jobs)

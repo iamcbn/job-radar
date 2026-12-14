@@ -67,16 +67,43 @@ def ping_discord():
     print("Message sent!")
 
 
+def _should_poll_api_board(db_path: str, slug: str, min_hours: int = 20) -> bool:
+    """Throttle keyed search API boards using companies.last_polled_at to preserve free-tier quotas."""
+    from datetime import datetime, timedelta, timezone
+
+    from services.job_agent.db import connect
+
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT last_polled_at FROM companies WHERE ats_type = 'api_board' AND slug = ?",
+            (slug,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row or not row["last_polled_at"]:
+        return True
+    try:
+        last_dt = datetime.fromisoformat(str(row["last_polled_at"]).replace("Z", "+00:00"))
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - last_dt) >= timedelta(hours=min_hours)
+    except ValueError:
+        return True
+
+
 def collect_and_store(
     db_path: str = "./data/job_agent.db",
     watchlist_path: Path | None = None,
     sources_path: Path | None = None,
     path_c_path: Path | None = None,
 ) -> dict[str, int]:
-    """Fetch jobs from watchlist ATS boards, configured remote boards, RSS feeds, and Path C fellowships."""
+    """Fetch jobs from watchlist ATS boards, configured remote boards, RSS feeds, search APIs, and Path C fellowships."""
     root = next((p for p in Path(__file__).resolve().parents if (p / "config").is_dir()), Path("/root"))
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
+
+    import concurrent.futures
 
     import httpx
 
@@ -86,20 +113,33 @@ def collect_and_store(
     from services.job_agent.sources.ashby import fetch_ashby
     from services.job_agent.sources.greenhouse import fetch_greenhouse
     from services.job_agent.sources.lever import fetch_lever
-    from services.job_agent.sources.workable import fetch_workable
+    from services.job_agent.sources.personio import fetch_personio
     from services.job_agent.sources.remote_boards import (
         fetch_arbeitnow,
+        fetch_himalayas,
+        fetch_hn_hiring,
         fetch_jobicy,
+        fetch_jooble,
+        fetch_jsearch,
+        fetch_remoteok,
         fetch_remotive,
         fetch_rss_feed,
+        fetch_weworkremotely,
+        fetch_workingnomads,
         load_path_c_programs,
     )
+    from services.job_agent.sources.smartrecruiters import fetch_smartrecruiters
+    from services.job_agent.sources.teamtailor import fetch_teamtailor
+    from services.job_agent.sources.workable import fetch_workable
 
     ats_fetchers = {
         "greenhouse": fetch_greenhouse,
         "lever": fetch_lever,
         "ashby": fetch_ashby,
         "workable": fetch_workable,
+        "smartrecruiters": fetch_smartrecruiters,
+        "personio": fetch_personio,
+        "teamtailor": fetch_teamtailor,
     }
 
     init_db(db_path)
@@ -115,6 +155,13 @@ def collect_and_store(
             "remotive": {"enabled": True, "categories": ["data", "ai-ml"]},
             "jobicy": {"enabled": True, "tags": ["data-science", "python"], "count": 50},
             "arbeitnow": {"enabled": True},
+            "himalayas": {"enabled": True, "max_pages": 3},
+            "remoteok": {"enabled": True},
+            "workingnomads": {"enabled": True},
+            "weworkremotely": {"enabled": True},
+            "hn_hiring": {"enabled": True},
+            "jsearch": {"enabled": True},
+            "jooble": {"enabled": True},
             "rss_feeds": [],
             "path_c_programs": {"enabled": True},
         }
@@ -124,24 +171,40 @@ def collect_and_store(
     polled_companies: list[dict] = []
     errors = 0
 
+    def _poll_company(company: dict) -> tuple[dict, list[NormalizedJob]]:
+        fetcher = ats_fetchers[company["ats_type"]]
+        with httpx.Client(
+            timeout=10.0,
+            headers={"User-Agent": USER_AGENT},
+            follow_redirects=True,
+        ) as company_client:
+            return company, fetcher(company["slug"], company["name"], client=company_client)
+
+    valid_companies: list[dict] = []
+    for company in watchlist:
+        if company["ats_type"] not in ats_fetchers:
+            logger.warning("Unknown ats_type %r for %s", company["ats_type"], company["name"])
+            errors += 1
+        else:
+            valid_companies.append(company)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        future_map = {pool.submit(_poll_company, c): c for c in valid_companies}
+        for fut in concurrent.futures.as_completed(future_map):
+            company = future_map[fut]
+            try:
+                polled, jobs = fut.result()
+                all_jobs.extend(jobs)
+                polled_companies.append(polled)
+            except Exception as exc:
+                logger.warning("Failed fetching %s (%s): %s", company["name"], company["ats_type"], exc)
+                errors += 1
+
     with httpx.Client(
         timeout=10.0,
         headers={"User-Agent": USER_AGENT},
         follow_redirects=True,
     ) as client:
-        for company in watchlist:
-            fetcher = ats_fetchers.get(company["ats_type"])
-            if fetcher is None:
-                logger.warning("Unknown ats_type %r for %s", company["ats_type"], company["name"])
-                errors += 1
-                continue
-            try:
-                all_jobs.extend(fetcher(company["slug"], company["name"], client=client))
-                polled_companies.append(company)
-            except Exception as exc:
-                logger.warning("Failed fetching %s (%s): %s", company["name"], company["ats_type"], exc)
-                errors += 1
-
         remotive_cfg = sources_cfg.get("remotive") or {}
         if remotive_cfg.get("enabled", True):
             try:
@@ -168,6 +231,45 @@ def collect_and_store(
             except Exception as exc:
                 logger.warning("Failed fetching arbeitnow: %s", exc)
                 errors += 1
+
+        himalayas_cfg = sources_cfg.get("himalayas") or {}
+        if himalayas_cfg.get("enabled", True):
+            try:
+                all_jobs.extend(
+                    fetch_himalayas(client=client, max_pages=int(himalayas_cfg.get("max_pages", 3)))
+                )
+            except Exception as exc:
+                logger.warning("Failed fetching himalayas: %s", exc)
+                errors += 1
+
+        for key, fn in (
+            ("remoteok", fetch_remoteok),
+            ("workingnomads", fetch_workingnomads),
+            ("weworkremotely", fetch_weworkremotely),
+            ("hn_hiring", fetch_hn_hiring),
+        ):
+            cfg_block = sources_cfg.get(key) or {}
+            if cfg_block.get("enabled", True):
+                try:
+                    all_jobs.extend(fn(client=client))
+                except Exception as exc:
+                    logger.warning("Failed fetching %s: %s", key, exc)
+                    errors += 1
+
+        jsearch_key = (os.environ.get("RAPIDAPI_KEY") or os.environ.get("JSEARCH_API_KEY") or "").strip()
+        jooble_key = (os.environ.get("JOOBLE_API_KEY") or "").strip()
+        for slug, name, fetcher, args in (
+            ("jsearch", "JSearch", fetch_jsearch, (jsearch_key,) if jsearch_key else None),
+            ("jooble", "Jooble", fetch_jooble, (jooble_key,) if jooble_key else None),
+        ):
+            cfg_block = sources_cfg.get(slug) or {}
+            if cfg_block.get("enabled", True) and args is not None and _should_poll_api_board(db_path, slug):
+                try:
+                    all_jobs.extend(fetcher(*args, client=client))
+                    polled_companies.append({"slug": slug, "name": name, "ats_type": "api_board", "sector": "general"})
+                except Exception as exc:
+                    logger.warning("Failed fetching %s: %s", slug, exc)
+                    errors += 1
 
         for feed in sources_cfg.get("rss_feeds") or []:
             if not isinstance(feed, dict) or not feed.get("enabled", True):

@@ -1,19 +1,11 @@
 from __future__ import annotations
 
-import html
-import re
 from typing import Any
 
 import httpx
 
 from services.job_agent.schemas import NormalizedJob
-from services.job_agent.sources import get_json, is_remote_text
-
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
-
-
-def _strip_html(raw: str) -> str:
-    return " ".join(_HTML_TAG_RE.sub(" ", html.unescape(raw or "")).split())
+from services.job_agent.sources import get_json, is_remote_text, strip_html
 
 
 def parse_workable(data: dict[str, Any], company: str) -> list[NormalizedJob]:
@@ -42,7 +34,7 @@ def parse_workable(data: dict[str, Any], company: str) -> list[NormalizedJob]:
                 title=title,
                 location=location,
                 is_remote=bool(item.get("telecommuting")) or is_remote_text(location, title),
-                description=_strip_html(item.get("description") or ""),
+                description=strip_html(item.get("description") or ""),
                 raw_salary_text=None,
                 published_at=item.get("published_on") or item.get("created_at") or None,
             )

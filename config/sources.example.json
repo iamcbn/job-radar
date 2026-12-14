@@ -11,6 +11,28 @@
   "arbeitnow": {
     "enabled": true
   },
+  "himalayas": {
+    "enabled": true,
+    "max_pages": 3
+  },
+  "remoteok": {
+    "enabled": true
+  },
+  "workingnomads": {
+    "enabled": true
+  },
+  "weworkremotely": {
+    "enabled": true
+  },
+  "hn_hiring": {
+    "enabled": true
+  },
+  "jsearch": {
+    "enabled": true
+  },
+  "jooble": {
+    "enabled": true
+  },
   "rss_feeds": [],
   "path_c_programs": {
     "enabled": true

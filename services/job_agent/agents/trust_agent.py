@@ -5,13 +5,9 @@ import logging
 from typing import Any
 
 from services.job_agent.schemas import TrustAssessment
-from services.private_llm.client import PrivateLLMClient
+from services.private_llm.client import PrivateLLMClient, extra_body_for
 
 logger = logging.getLogger(__name__)
-
-
-def _extra_body_for(model: str) -> dict[str, Any] | None:
-    return {"chat_template_kwargs": {"enable_thinking": False}} if "qwen3" in model.lower() else None
 
 
 def build_trust_messages(job: dict[str, Any]) -> list[dict[str, str]]:
@@ -70,7 +66,7 @@ async def score_trust_batch(
     """Score trust concurrently for all shortlisted jobs via PrivateLLMClient's semaphore."""
     if not jobs:
         return []
-    extra_body = _extra_body_for(model)
+    extra_body = extra_body_for(model)
     return list(
         await asyncio.gather(
             *(_score_one_trust(job, client, model, extra_body) for job in jobs)

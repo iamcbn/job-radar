@@ -38,7 +38,6 @@ from services.job_agent.agents.outreach_crm import (
 )
 from services.job_agent.agents.tailor_agent import (
     _default_linkedin_query,
-    fallback_cover_letter,
     fallback_grounded_bullets,
     fallback_outreach_message,
     generate_cover_letter_with_grounding,
@@ -67,7 +66,6 @@ from services.job_agent.grounding import check_grounding, check_outreach_groundi
 from services.job_agent.pipeline import run_daily_pipeline
 from services.job_agent.profile_sync import (
     extract_pdf_bundle,
-    extract_pdf_text,
     fetch_github_summary,
     fetch_portfolio_text,
     parse_resume_structure,
@@ -224,7 +222,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "source_jobs",
-        "description": "Poll configured ATS boards (Greenhouse, Lever, Ashby, Workable), remote boards (Remotive, Jobicy, Arbeitnow), custom RSS feeds, and Path C fellowships, then deduplicate and store in SQLite.",
+        "description": "Poll configured ATS boards (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Personio, Teamtailor), remote/search boards (Remotive, Jobicy, Arbeitnow, Himalayas, RemoteOK, WorkingNomads, WeWorkRemotely, HN Hiring, and keyed JSearch/Jooble), custom RSS feeds, and Path C fellowships, then deduplicate and store in SQLite.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -501,7 +499,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "manage_watchlist",
-        "description": "List, add, remove, or replace companies on the ATS watchlist (Greenhouse, Lever, Ashby, Workable) without editing JSON manually.",
+        "description": "List, add, remove, or replace companies on the ATS watchlist (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Personio, Teamtailor) without editing JSON manually.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -511,7 +509,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "properties": {
                         "slug": {"type": "string"},
                         "name": {"type": "string"},
-                        "ats_type": {"type": "string", "enum": ["greenhouse", "lever", "ashby", "workable"]},
+                        "ats_type": {
+                            "type": "string",
+                            "enum": [
+                                "greenhouse",
+                                "lever",
+                                "ashby",
+                                "workable",
+                                "smartrecruiters",
+                                "personio",
+                                "teamtailor",
+                            ],
+                        },
                         "sector": {"type": "string", "default": "general"},
                     },
                     "required": ["slug", "name", "ats_type"],
@@ -525,13 +534,20 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "configure_sources",
-        "description": "Enable/disable remote job boards (Remotive, Jobicy, Arbeitnow), Path C fellowships, or add/remove custom RSS feeds in sources.json.",
+        "description": "Enable/disable remote and search job boards (Remotive, Jobicy, Arbeitnow, Himalayas, RemoteOK, WorkingNomads, WeWorkRemotely, HN Hiring, JSearch, Jooble), Path C fellowships, or add/remove custom RSS feeds in sources.json.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "remotive": {"type": "object"},
                 "jobicy": {"type": "object"},
                 "arbeitnow": {"type": "object"},
+                "himalayas": {"type": "object"},
+                "remoteok": {"type": "object"},
+                "workingnomads": {"type": "object"},
+                "weworkremotely": {"type": "object"},
+                "hn_hiring": {"type": "object"},
+                "jsearch": {"type": "object"},
+                "jooble": {"type": "object"},
                 "path_c_programs": {"type": "object"},
                 "add_rss_feed": {
                     "type": "object",
@@ -1372,14 +1388,25 @@ class JobAgentMCPServer:
         if action == "list":
             return {"ok": True, "count": len(watchlist), "companies": watchlist}
 
-        valid_ats = {"greenhouse", "lever", "ashby", "workable"}
+        valid_ats = {
+            "greenhouse",
+            "lever",
+            "ashby",
+            "workable",
+            "smartrecruiters",
+            "personio",
+            "teamtailor",
+        }
         if action == "add":
             comp = dict(args.get("company") or {})
             slug = str(comp.get("slug") or "").strip()
             name = str(comp.get("name") or "").strip()
             ats_type = str(comp.get("ats_type") or "").strip().lower()
             if not slug or not name or ats_type not in valid_ats:
-                raise ValueError("company requires slug, name, and ats_type in {greenhouse, lever, ashby, workable}.")
+                raise ValueError(
+                    "company requires slug, name, and ats_type in "
+                    "{greenhouse, lever, ashby, workable, smartrecruiters, personio, teamtailor}."
+                )
             entry = {
                 "slug": slug,
                 "name": name,
@@ -1435,7 +1462,19 @@ class JobAgentMCPServer:
             json.loads(src_path.read_text(encoding="utf-8")) if src_path.is_file() else {}
         )
 
-        for key in ("remotive", "jobicy", "arbeitnow", "path_c_programs"):
+        for key in (
+            "remotive",
+            "jobicy",
+            "arbeitnow",
+            "himalayas",
+            "remoteok",
+            "workingnomads",
+            "weworkremotely",
+            "hn_hiring",
+            "jsearch",
+            "jooble",
+            "path_c_programs",
+        ):
             if key in args and isinstance(args[key], dict):
                 merged = dict(sources_cfg.get(key) or {})
                 merged.update(args[key])

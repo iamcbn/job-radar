@@ -6,15 +6,27 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
+from urllib.parse import urlparse
 
 import httpx
 
 from services.job_agent.agents.comp_router import ROUTE_PATH_C
 from services.job_agent.agents.tailor_agent import (
+    _candidate_language,
     fallback_grounded_bullets,
     generate_cover_letter_with_grounding,
     generate_tailored_summary_with_grounding,
     validate_cached_summary,
+)
+from services.job_agent.cv_docx import (
+    DOCX_MIME_TYPE,
+    build_converted_docx_filename,
+    build_cover_letter_docx_filename,
+    build_tailored_cv_docx_filename,
+    convert_pdf_bytes_to_docx,
+    generate_cover_letter_docx,
+    generate_tailored_cv_docx,
+    render_text_to_docx,
 )
 from services.job_agent.cv_pdf import (
     build_cover_letter_filename,
@@ -42,10 +54,16 @@ from services.job_agent.discord_bot.digest import (
     _post_discord_with_retry,
     _truncate,
 )
-from services.job_agent.profile_sync import sync_profile_from_discord
-from services.private_llm.client import PrivateLLMClient
+from services.job_agent.profile_sync import (
+    DISCORD_ATTACHMENT_HOSTS,
+    MAX_ATTACHMENT_BYTES,
+    _is_safe_https_url,
+    extract_pdf_bundle,
+    sync_profile_from_discord,
+)
+from services.private_llm.client import PrivateLLMClient, extra_body_for
 
-DEFAULT_MODEL_ID = "Qwen/Qwen2.5-14B-Instruct-AWQ"
+DEFAULT_MODEL_ID = "Qwen/Qwen3-14B-AWQ"
 DISCORD_API_BASE = "https://discord.com/api/v10"
 
 _JOB_ID_REF_RE = re.compile(r"(?:#|\bjob\s*#?|\bid\s*#?)(\d{1,7})\b", re.IGNORECASE)
@@ -62,6 +80,14 @@ _UNAPPLIED_RE = re.compile(
 _ELIGIBLE_RE = re.compile(r"\b(?:eligible|qualify|can\s+i\s+apply|to\s+apply(?:\s+to)?)\b", re.IGNORECASE)
 _PATH_C_RE = re.compile(r"\b(?:path\s*c|fellowships?|residenc(?:y|ies))\b", re.IGNORECASE)
 _PDF_LIST_RE = re.compile(r"\b(?:pdf|export|download|file|document)\b", re.IGNORECASE)
+_WANTS_DOCX_RE = re.compile(r"\b(?:docx|word\s*(?:doc|document|file)?)\b|\.docx\b", re.IGNORECASE)
+_WANTS_PDF_RE = re.compile(r"\bpdf\b", re.IGNORECASE)
+_PURE_CONVERT_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:convert|turn|change|export|save)"
+    r"(?:\s+(?:this|the)(?:\s+pdf|\s+file|\s+document)?)?"
+    r"\s+(?:to|into)\s+(?:a\s+)?(?:\.?docx|word(?:\s+(?:doc|document|file))?)\s*[.!?]?\s*$",
+    re.IGNORECASE,
+)
 _TERM_ALIASES = {
     "african": "africa",
     "british": "uk",
@@ -111,8 +137,14 @@ SLASH_COMMANDS: list[dict[str, Any]] = [
             },
             {
                 "name": "attach_cover_letter",
-                "description": "Attach tailored Cover Letter PDF for the referenced Job ID",
+                "description": "Attach tailored Cover Letter for the referenced Job ID",
                 "type": 5,
+                "required": False,
+            },
+            {
+                "name": "file",
+                "description": "Optional PDF file to inspect, edit, or convert to .docx",
+                "type": 11,
                 "required": False,
             },
         ],
@@ -182,6 +214,49 @@ SLASH_COMMANDS: list[dict[str, Any]] = [
                 "name": "force",
                 "description": "Force re-sync of the latest !profile message",
                 "type": 5,
+                "required": False,
+            },
+        ],
+    },
+    {
+        "name": "growth",
+        "description": "Track mastery, verify GitHub code, defend solutions, and promote skills",
+        "options": [
+            {
+                "name": "action",
+                "description": "Growth workflow action (default: status)",
+                "type": 3,
+                "required": False,
+                "choices": [
+                    {"name": "status", "value": "status"},
+                    {"name": "submit", "value": "submit"},
+                    {"name": "defend", "value": "defend"},
+                    {"name": "retain", "value": "retain"},
+                    {"name": "promote", "value": "promote"},
+                ],
+            },
+            {
+                "name": "skill",
+                "description": "Target skill name (e.g. PyTorch, SQL Window Functions)",
+                "type": 3,
+                "required": False,
+            },
+            {
+                "name": "repo",
+                "description": "Public GitHub repo, tree, or commit URL (for submit)",
+                "type": 3,
+                "required": False,
+            },
+            {
+                "name": "path",
+                "description": "Optional relative subdir or test file inside repo (for submit)",
+                "type": 3,
+                "required": False,
+            },
+            {
+                "name": "answer",
+                "description": "Your written explanation for Gate 2/3 code defense (for defend)",
+                "type": 3,
                 "required": False,
             },
         ],
@@ -260,10 +335,11 @@ async def patch_interaction_reply(
     *,
     content: str = "",
     embeds: list[dict[str, Any]] | None = None,
+    components: list[dict[str, Any]] | None = None,
     attachment: tuple[str, bytes, str] | None = None,
     attachments: list[tuple[str, bytes, str]] | None = None,
 ) -> None:
-    """Edit the deferred @original interaction response with text, embeds, and optional PDFs."""
+    """Edit the deferred @original interaction response with text, embeds, buttons, and optional files."""
     if not app_id or not interaction_token:
         return
     url = f"{DISCORD_API_BASE}/webhooks/{app_id}/{interaction_token}/messages/@original"
@@ -272,6 +348,8 @@ async def patch_interaction_reply(
         body["content"] = content[:2000]
     if embeds:
         body["embeds"] = embeds
+    if components:
+        body["components"] = components
     if not body:
         body["content"] = "Done."
 
@@ -435,6 +513,36 @@ def _compact_job_context(rec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _resolve_doc_format(question: str) -> str:
+    has_docx = bool(_WANTS_DOCX_RE.search(question or ""))
+    has_pdf = bool(_WANTS_PDF_RE.search(question or ""))
+    if has_docx and has_pdf:
+        return "both"
+    return "docx" if has_docx else "pdf"
+
+
+async def _download_discord_pdf(
+    att: Mapping[str, Any],
+    client: httpx.AsyncClient,
+) -> tuple[str, bytes]:
+    raw_filename = str(att.get("filename") or "document.pdf").strip() or "document.pdf"
+    content_type = str(att.get("content_type") or "").lower()
+    if not raw_filename.lower().endswith(".pdf") and not content_type.startswith("application/pdf"):
+        raise ValueError(f"Unsupported file `{raw_filename}` — please attach a `.pdf` file.")
+    url = str(att.get("url") or "").strip()
+    parsed = urlparse(url)
+    if not _is_safe_https_url(url) or (parsed.hostname or "").lower() not in DISCORD_ATTACHMENT_HOSTS:
+        raise ValueError("Attachment URL must originate from a trusted Discord CDN host.")
+    size = int(att.get("size") or 0)
+    if size > MAX_ATTACHMENT_BYTES:
+        raise ValueError(f"Attachment `{raw_filename}` exceeds the {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB limit.")
+    resp = await client.get(url, timeout=20.0)
+    resp.raise_for_status()
+    if len(resp.content) > MAX_ATTACHMENT_BYTES:
+        raise ValueError(f"Attachment `{raw_filename}` exceeds the {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB limit.")
+    return raw_filename, resp.content
+
+
 async def execute_slash_command(
     command_name: str,
     options: Mapping[str, Any],
@@ -448,9 +556,10 @@ async def execute_slash_command(
     discord_client: httpx.AsyncClient | None = None,
     env: Mapping[str, str] | None = None,
     on_saved: Callable[[], Any] | None = None,
+    sandbox_runner: Callable[[str, str], Any] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Execute /stats, /jobs, /profile, or /ask and PATCH the deferred Discord @original reply."""
+    """Execute /stats, /jobs, /profile, /growth, or /ask and PATCH the deferred Discord @original reply."""
     import inspect
 
     src_env = env if env is not None else os.environ
@@ -518,6 +627,7 @@ async def execute_slash_command(
                     profile_path=str(profile_path),
                     model_id=model_id,
                     force=bool(options.get("force")) or direct_msg is not None,
+                    prefer_batch=False,
                     llm_client=llm_client,
                     http_client=dc,
                     env=src_env,
@@ -548,6 +658,30 @@ async def execute_slash_command(
                 await patch_interaction_reply(dc, app_id, interaction_token, content=reply)
                 return {"ok": True, "command": "profile", **res}
 
+            if cmd == "growth":
+                from services.job_agent.agents.growth_agent import handle_growth_command
+
+                res = await handle_growth_command(
+                    options,
+                    db_path=db_path,
+                    profile_path=profile_path,
+                    sandbox_runner=sandbox_runner,
+                    model_id=model_id,
+                    llm_client=llm_client,
+                    env=src_env,
+                    on_saved=on_saved,
+                    now=ref_now,
+                )
+                await patch_interaction_reply(
+                    dc,
+                    app_id,
+                    interaction_token,
+                    content=str(res.get("content") or ""),
+                    embeds=res.get("embeds"),
+                    components=res.get("components"),
+                )
+                return {"command": "growth", **res}
+
             if cmd != "ask":
                 await patch_interaction_reply(
                     dc, app_id, interaction_token, content=f"Unsupported command: `{cmd}`"
@@ -558,12 +692,56 @@ async def execute_slash_command(
             explicit_jid = options.get("job_id")
             attach_cv = bool(options.get("attach_cv"))
             attach_cover_letter = bool(options.get("attach_cover_letter"))
+            doc_format = _resolve_doc_format(question)
             ref_ids, search_terms = _extract_query_terms(question)
             wants_recent = bool(_RECENCY_RE.search(question))
             if explicit_jid is not None:
                 jid_int = int(explicit_jid)
                 if jid_int not in ref_ids:
                     ref_ids.insert(0, jid_int)
+
+            uploaded_att = options.get("file_attachment")
+            uploaded_name = ""
+            uploaded_pdf_bytes: bytes | None = None
+            uploaded_doc: dict[str, Any] | None = None
+            if isinstance(uploaded_att, dict):
+                uploaded_name, uploaded_pdf_bytes = await _download_discord_pdf(uploaded_att, dc)
+                if (not question or _PURE_CONVERT_RE.match(question)) and not ref_ids:
+                    docx_bytes, meta = convert_pdf_bytes_to_docx(uploaded_pdf_bytes)
+                    out_fname = build_converted_docx_filename(uploaded_name)
+                    answer = (
+                        f"✅ Converted `{uploaded_name}` ({meta['page_count']} page(s), "
+                        f"{meta['char_count']} chars) to `{out_fname}`."
+                    )
+                    append_chat_turn(db_path, channel_id or "default", "user", question or f"/ask convert {uploaded_name}")
+                    append_chat_turn(db_path, channel_id or "default", "assistant", answer[:1900])
+                    if on_saved is not None:
+                        res = on_saved()
+                        if inspect.isawaitable(res):
+                            await res
+                    reply_text = f"> **Q:** {_truncate(' '.join(question.split()), 220)}\n\n{answer}" if question else answer
+                    await patch_interaction_reply(
+                        dc,
+                        app_id,
+                        interaction_token,
+                        content=reply_text[:1950],
+                        attachment=(out_fname, docx_bytes, DOCX_MIME_TYPE),
+                    )
+                    return {
+                        "ok": True,
+                        "command": "ask",
+                        "referenced_job_ids": [],
+                        "attached_cv": False,
+                        "attached_cover_letter": False,
+                        "attached_pdf": False,
+                        "attached_docx": True,
+                    }
+                bundle = extract_pdf_bundle(uploaded_pdf_bytes, max_chars=12000)
+                uploaded_doc = {
+                    "filename": uploaded_name,
+                    "text": bundle["text"],
+                    "links": bundle.get("links") or [],
+                }
 
             referenced_jobs: list[dict[str, Any]] = []
             for jid in ref_ids[:3]:
@@ -643,6 +821,8 @@ async def execute_slash_command(
                 db_context["matched_list_filter"] = intent_route
                 db_context["matched_list_total"] = len(list_rows)
                 db_context["pdf_attached"] = wants_list_pdf
+            if uploaded_doc is not None:
+                db_context["uploaded_document"] = uploaded_doc
 
             history = get_recent_chat_turns(db_path, channel_id or "default", limit=6)
             try:
@@ -655,9 +835,18 @@ async def execute_slash_command(
                 f"{ref_now.strftime('%Y-%m-%d %H:%M UTC')}"
                 + (f" ({local_now.strftime('%Y-%m-%d %H:%M')} {tz_label})" if tz_offset else "")
             )
+            docx_edit_note = (
+                " When the user asks to edit, rewrite, or convert `uploaded_document` into a `.docx`, "
+                "output ONLY the clean, complete revised document text using `#` headings and `-` bullet points "
+                "so it can be rendered directly to `.docx`."
+                if (uploaded_doc is not None and doc_format in ("docx", "both"))
+                else ""
+            )
+            lang = _candidate_language(profile)
             system_msg = (
                 "You are the candidate's Job Radar assistant inside Discord #chat. "
                 f"Current time: {time_note}. "
+                f"Write strictly in {lang} spelling and phrasing. "
                 "Answer concisely (under 1800 chars) using ONLY the provided SQLite database records and candidate profile. "
                 "For count, location, or recency questions, use db_stats fields "
                 "(`new_jobs_today`, `new_jobs_24h`, `new_jobs_7d`, `evaluated_today`, `last_sourcing_at`, "
@@ -667,9 +856,11 @@ async def execute_slash_command(
                 "if `pdf_attached` is true, mention that the full PDF is attached, and for large lists without a PDF mention `/jobs route:unapplied as_pdf:True` (or asking 'as a pdf'). "
                 "Cite Job #<id> when discussing specific roles, never invent metrics or private compensation figures, "
                 "and say clearly if a detail is not in the database."
+                f"{docx_edit_note}"
             )
+            context_limit = 16000 if uploaded_doc is not None else 12000
             user_msg = (
-                f"Database & Profile Context (JSON):\n{json.dumps(db_context, ensure_ascii=False)[:12000]}\n\n"
+                f"Database & Profile Context (JSON):\n{json.dumps(db_context, ensure_ascii=False)[:context_limit]}\n\n"
                 f"User Question:\n{question}"
             )
             messages = [{"role": "system", "content": system_msg}, *history, {"role": "user", "content": user_msg}]
@@ -677,11 +868,7 @@ async def execute_slash_command(
             resolved_model = (
                 model_id or src_env.get("PRIVATE_LLM_MODEL") or src_env.get("OPENAI_MODEL") or DEFAULT_MODEL_ID
             ).strip()
-            extra_body = (
-                {"chat_template_kwargs": {"enable_thinking": False}}
-                if "qwen3" in resolved_model.lower()
-                else None
-            )
+            extra_body = extra_body_for(resolved_model)
 
             attachments: list[tuple[str, bytes, str]] = []
             wants_cover_letter = attach_cover_letter or (
@@ -690,15 +877,19 @@ async def execute_slash_command(
             )
             wants_cv = attach_cv or (
                 len(referenced_jobs) == 1
+                and uploaded_doc is None
                 and (
                     bool(re.search(r"\b(?:cv|resume)\b", question, re.I))
-                    or (bool(re.search(r"\bpdf\b", question, re.I)) and not wants_cover_letter)
+                    or ((bool(_WANTS_PDF_RE.search(question)) or bool(_WANTS_DOCX_RE.search(question))) and not wants_cover_letter)
                 )
             )
             attached_cv = bool(wants_cv and referenced_jobs and profile)
             attached_cover_letter = bool(wants_cover_letter and referenced_jobs and profile)
 
-            async def _build_tailored_cv_attachment(target_job: dict[str, Any]) -> tuple[str, bytes, str]:
+            async def _build_tailored_cv_attachments(
+                target_job: dict[str, Any],
+                fmt: str,
+            ) -> list[tuple[str, bytes, str]]:
                 draft = dict(target_job.get("draft") or {})
                 if not draft.get("bullets"):
                     draft["bullets"] = [
@@ -725,14 +916,19 @@ async def execute_slash_command(
                     save_tailored_summary(db_path, int(target_job["job_id"]), summary, now=ref_now)
                 target_job["draft"] = draft
                 cand_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "")
-                pdf_bytes = generate_tailored_cv_pdf(target_job, profile, env=src_env)
-                fname = build_tailored_cv_filename(
-                    str(target_job.get("company") or ""),
-                    str(target_job.get("title") or ""),
-                    int(target_job["job_id"]),
-                    candidate_name=cand_name,
-                )
-                return (fname, pdf_bytes, "application/pdf")
+                co = str(target_job.get("company") or "")
+                ti = str(target_job.get("title") or "")
+                jid = int(target_job["job_id"])
+                built: list[tuple[str, bytes, str]] = []
+                if fmt in ("pdf", "both"):
+                    pdf_bytes = generate_tailored_cv_pdf(target_job, profile, env=src_env)
+                    fname = build_tailored_cv_filename(co, ti, jid, candidate_name=cand_name)
+                    built.append((fname, pdf_bytes, "application/pdf"))
+                if fmt in ("docx", "both"):
+                    docx_bytes = generate_tailored_cv_docx(target_job, profile, env=src_env)
+                    d_fname = build_tailored_cv_docx_filename(co, ti, jid, candidate_name=cand_name)
+                    built.append((d_fname, docx_bytes, DOCX_MIME_TYPE))
+                return built
 
             answer = ""
             if attached_cover_letter:
@@ -747,22 +943,31 @@ async def execute_slash_command(
                     env=src_env,
                     user_instructions=question,
                 )
-                cl_bytes = generate_cover_letter_pdf(
-                    target,
-                    profile,
-                    cover_letter,
-                    env=src_env,
-                    now=ref_now,
-                )
-                cl_fname = build_cover_letter_filename(
-                    str(target.get("company") or ""),
-                    str(target.get("title") or ""),
-                    int(target["job_id"]),
-                    candidate_name=cand_name,
-                )
-                attachments.append((cl_fname, cl_bytes, "application/pdf"))
+                co = str(target.get("company") or "")
+                ti = str(target.get("title") or "")
+                jid = int(target["job_id"])
+                if doc_format in ("pdf", "both"):
+                    cl_bytes = generate_cover_letter_pdf(
+                        target,
+                        profile,
+                        cover_letter,
+                        env=src_env,
+                        now=ref_now,
+                    )
+                    cl_fname = build_cover_letter_filename(co, ti, jid, candidate_name=cand_name)
+                    attachments.append((cl_fname, cl_bytes, "application/pdf"))
+                if doc_format in ("docx", "both"):
+                    cl_docx_bytes = generate_cover_letter_docx(
+                        target,
+                        profile,
+                        cover_letter,
+                        env=src_env,
+                        now=ref_now,
+                    )
+                    cl_docx_fname = build_cover_letter_docx_filename(co, ti, jid, candidate_name=cand_name)
+                    attachments.append((cl_docx_fname, cl_docx_bytes, DOCX_MIME_TYPE))
                 if attached_cv:
-                    attachments.append(await _build_tailored_cv_attachment(target))
+                    attachments.extend(await _build_tailored_cv_attachments(target, doc_format))
                 greeting = str(cover_letter.get("greeting") or "Dear Hiring Team,").strip()
                 paragraphs = [str(p).strip() for p in (cover_letter.get("paragraphs") or []) if str(p).strip()]
                 closing = str(cover_letter.get("closing") or "Sincerely,").strip()
@@ -770,6 +975,7 @@ async def execute_slash_command(
                 answer = "\n\n".join([greeting, *paragraphs, signoff])
             else:
                 owns_llm = llm_client is None
+                llm_succeeded = False
                 try:
                     llm = llm_client or PrivateLLMClient(
                         base_url=src_env.get("PRIVATE_LLM_URL") or src_env.get("OPENAI_BASE_URL"),
@@ -780,9 +986,10 @@ async def execute_slash_command(
                             model=resolved_model,
                             messages=messages,
                             temperature=0.2,
-                            max_tokens=900,
+                            max_tokens=1400 if (uploaded_doc is not None and doc_format in ("docx", "both")) else 900,
                             extra_body=extra_body,
                         )
+                        llm_succeeded = True
                     finally:
                         if owns_llm:
                             await llm.aclose()
@@ -797,7 +1004,14 @@ async def execute_slash_command(
                     answer = "\n".join(lines)
 
                 if attached_cv:
-                    attachments.append(await _build_tailored_cv_attachment(referenced_jobs[0]))
+                    attachments.extend(await _build_tailored_cv_attachments(referenced_jobs[0], doc_format))
+                elif uploaded_doc is not None and doc_format in ("docx", "both") and uploaded_pdf_bytes is not None:
+                    out_fname = build_converted_docx_filename(uploaded_name)
+                    if llm_succeeded and answer.strip():
+                        docx_bytes = render_text_to_docx(answer)
+                    else:
+                        docx_bytes, _ = convert_pdf_bytes_to_docx(uploaded_pdf_bytes)
+                    attachments.append((out_fname, docx_bytes, DOCX_MIME_TYPE))
                 elif wants_list_pdf:
                     attachments.append(_build_jobs_pdf_attachment(list_rows, intent_route, ref_now))
 
@@ -816,13 +1030,16 @@ async def execute_slash_command(
                 content=reply_text[:1950],
                 attachments=attachments or None,
             )
+            has_pdf = any(mime == "application/pdf" for _, _, mime in attachments)
+            has_docx = any(mime == DOCX_MIME_TYPE for _, _, mime in attachments)
             return {
                 "ok": True,
                 "command": "ask",
                 "referenced_job_ids": [r.get("job_id") for r in referenced_jobs],
                 "attached_cv": attached_cv,
                 "attached_cover_letter": attached_cover_letter,
-                "attached_pdf": bool(attachments),
+                "attached_pdf": has_pdf,
+                "attached_docx": has_docx,
             }
         except Exception as exc:
             try:

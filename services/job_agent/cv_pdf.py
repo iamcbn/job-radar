@@ -391,6 +391,18 @@ class _PdfCanvas:
             self.page_annots.append([])
             self.y = _PAGE_HEIGHT - _MARGIN_TOP
 
+    def gap(self, pts: float) -> None:
+        self.y -= pts
+
+    def draw_rule(self) -> None:
+        self.y -= 4.0
+        self.ensure_space(16.0)
+        line_y = self.y
+        self._ops().append(
+            f"0.72 G 0.6 w {_MARGIN_X:.2f} {line_y:.2f} m {_PAGE_WIDTH - _MARGIN_X:.2f} {line_y:.2f} l S 0 G"
+        )
+        self.y -= 16.0
+
     def draw_text(
         self,
         text: str,
@@ -757,6 +769,8 @@ def generate_tailored_cv_pdf(
     job_record: dict[str, Any],
     profile: dict[str, Any],
     env: Mapping[str, str] | None = None,
+    *,
+    canvas: Any | None = None,
 ) -> bytes:
     """Render an ATS-friendly single-column tailored CV PDF from verified profile data + job draft."""
     from services.job_agent.agents.tailor_agent import fallback_tailored_summary
@@ -767,7 +781,7 @@ def generate_tailored_cv_pdf(
     job_text = f"{title}\n{company}\n{job_record.get('description') or ''}"
     is_bio = _is_bio_jd(job_record)
 
-    canvas = _PdfCanvas()
+    canvas = canvas if canvas is not None else _PdfCanvas()
 
     raw_name = str(profile.get("name") or src_env.get("CANDIDATE_NAME") or "").strip()
     display_name = format_first_and_surname(raw_name) or "Candidate CV"
@@ -866,7 +880,7 @@ def generate_tailored_cv_pdf(
                 )
                 for h_text in highlights[:5]:
                     canvas.draw_bullet(h_text)
-                canvas.y -= 3.5
+                canvas.gap(3.5)
 
         projects = select_projects_for_cv(
             list(projects_raw),
@@ -906,7 +920,7 @@ def generate_tailored_cv_pdf(
                     )
                 for ph in tailored_p_highlights:
                     canvas.draw_bullet(ph)
-                canvas.y -= 2.5
+                canvas.gap(2.5)
 
     def _draw_leadership() -> None:
         leadership = profile.get("leadership") or []
@@ -923,7 +937,7 @@ def generate_tailored_cv_pdf(
                     h_text = _clean_claim_id_leaks(str(h))
                     if h_text:
                         canvas.draw_bullet(h_text)
-                canvas.y -= 2.5
+                canvas.gap(2.5)
 
     def _draw_education() -> None:
         education = profile.get("education") or []
@@ -942,7 +956,7 @@ def generate_tailored_cv_pdf(
                     sub_parts = [sub_parts[0]]
                 if sub_parts:
                     canvas.draw_wrapped(" | ".join(sub_parts), font_size=9.1, leading=12.2, gray=0.22)
-                canvas.y -= 2.0
+                canvas.gap(2.0)
 
     def _draw_certifications() -> None:
         certs = profile.get("certifications") or []
@@ -977,6 +991,7 @@ def generate_cover_letter_pdf(
     *,
     env: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    canvas: Any | None = None,
 ) -> bytes:
     """Render an ATS-clean tailored Cover Letter PDF grounded in verified profile data and JD."""
     src_env = env if env is not None else os.environ
@@ -987,7 +1002,7 @@ def generate_cover_letter_pdf(
     display_name = format_first_and_surname(raw_name) or "Candidate"
     pdf_title = " - ".join(p for p in (display_name, "Cover Letter", title, company) if p)
 
-    canvas = _PdfCanvas()
+    canvas = canvas if canvas is not None else _PdfCanvas()
     canvas.draw_wrapped(display_name, font_size=15.5, leading=18.5, bold=True, gray=0.05)
     subtitle_parts = ["Cover Letter", title, company]
     subtitle = " - ".join(p for p in subtitle_parts if p)
@@ -1002,17 +1017,11 @@ def generate_cover_letter_pdf(
         gray=0.30,
     )
 
-    canvas.y -= 4.0
-    canvas.ensure_space(16.0)
-    line_y = canvas.y
-    canvas._ops().append(
-        f"0.72 G 0.6 w {_MARGIN_X:.2f} {line_y:.2f} m {_PAGE_WIDTH - _MARGIN_X:.2f} {line_y:.2f} l S 0 G"
-    )
-    canvas.y -= 16.0
+    canvas.draw_rule()
 
     ref_now = now or datetime.now(timezone.utc)
     canvas.draw_wrapped(ref_now.strftime("%B %d, %Y"), font_size=9.5, leading=13.0, gray=0.25)
-    canvas.y -= 4.0
+    canvas.gap(4.0)
 
     subject_role = " - ".join(p for p in (title, company) if p)
     if subject_role:
@@ -1023,7 +1032,7 @@ def generate_cover_letter_pdf(
             bold=True,
             gray=0.08,
         )
-        canvas.y -= 6.0
+        canvas.gap(6.0)
 
     letter = cover_letter if cover_letter else fallback_cover_letter(job_record, profile)
     greeting = str(letter.get("greeting") or "Dear Hiring Team,").strip()
@@ -1031,15 +1040,15 @@ def generate_cover_letter_pdf(
     closing = str(letter.get("closing") or "Sincerely,").strip()
 
     canvas.draw_wrapped(greeting, font_size=9.8, leading=13.8, gray=0.10)
-    canvas.y -= 6.0
+    canvas.gap(6.0)
 
     for para in paragraphs:
         canvas.draw_wrapped(para, font_size=9.8, leading=13.8, gray=0.12)
-        canvas.y -= 7.0
+        canvas.gap(7.0)
 
-    canvas.y -= 4.0
+    canvas.gap(4.0)
     canvas.draw_wrapped(closing, font_size=9.8, leading=13.8, gray=0.10)
-    canvas.y -= 4.0
+    canvas.gap(4.0)
     canvas.draw_wrapped(display_name, font_size=10.0, leading=13.8, bold=True, gray=0.05)
 
     return canvas.to_bytes(title=pdf_title, author=display_name)

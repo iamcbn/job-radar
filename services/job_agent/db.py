@@ -3,10 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from services.job_agent.filters.rules import is_local_location
 from services.job_agent.schemas import NormalizedJob
@@ -149,6 +150,27 @@ def init_db(db_path: str | None = None) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_chat_turns_channel
                 ON chat_turns(channel_id, id);
+
+            CREATE TABLE IF NOT EXISTS skill_mastery (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                skill_key TEXT NOT NULL UNIQUE,
+                skill_name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'not_started',
+                repo_url TEXT NOT NULL DEFAULT '',
+                target_path TEXT NOT NULL DEFAULT '',
+                commit_sha TEXT NOT NULL DEFAULT '',
+                gate1_passed INTEGER NOT NULL DEFAULT 0,
+                gate1_summary TEXT NOT NULL DEFAULT '',
+                code_snippet TEXT NOT NULL DEFAULT '',
+                defense_questions_json TEXT NOT NULL DEFAULT '[]',
+                defense_score INTEGER,
+                defense_feedback TEXT NOT NULL DEFAULT '',
+                retention_due_at TEXT,
+                retention_question TEXT NOT NULL DEFAULT '',
+                retention_score INTEGER,
+                promoted_at TEXT,
+                updated_at TEXT NOT NULL
+            );
             """
         )
         existing_cols = {
@@ -887,3 +909,130 @@ def get_db_overview_stats(
             {"location": str(r["location"]), "count": int(r["cnt"])} for r in loc_rows
         ],
     }
+
+
+_SKILL_MASTERY_COLUMNS = frozenset(
+    {
+        "skill_name",
+        "status",
+        "repo_url",
+        "target_path",
+        "commit_sha",
+        "gate1_passed",
+        "gate1_summary",
+        "code_snippet",
+        "defense_questions_json",
+        "defense_score",
+        "defense_feedback",
+        "retention_due_at",
+        "retention_question",
+        "retention_score",
+        "promoted_at",
+    }
+)
+
+
+def normalize_skill_key(skill_name: str) -> str:
+    """Return canonical lowercase key for matching skills in skill_mastery."""
+    return re.sub(r"\s+", " ", (skill_name or "").strip().lower())
+
+
+def _row_to_skill_mastery(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    d = dict(row)
+    d["gate1_passed"] = bool(d.get("gate1_passed"))
+    d["defense_questions"] = _load_json_list(d.get("defense_questions_json"))
+    return d
+
+
+def upsert_skill_mastery(
+    db_path: str | None,
+    skill_name: str,
+    fields: Mapping[str, Any],
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Insert or update a skill_mastery row using whitelisted columns and return the saved record."""
+    clean_name = " ".join((skill_name or "").split()).strip()
+    key = normalize_skill_key(clean_name)
+    if not key:
+        raise ValueError("skill_name must not be empty.")
+    ref_now = now or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    now_iso = ref_now.isoformat()
+
+    updates: dict[str, Any] = {}
+    for k, v in fields.items():
+        if k not in _SKILL_MASTERY_COLUMNS:
+            raise ValueError(f"Unsupported skill_mastery column: {k}")
+        updates[k] = int(bool(v)) if k == "gate1_passed" else v
+
+    conn = connect(db_path)
+    try:
+        existing = conn.execute(
+            "SELECT id FROM skill_mastery WHERE skill_key = ?", (key,)
+        ).fetchone()
+        if existing is None:
+            cols = ["skill_key", "skill_name", "updated_at", *updates.keys()]
+            vals = [key, clean_name, now_iso, *updates.values()]
+            placeholders = ", ".join("?" for _ in cols)
+            conn.execute(
+                f"INSERT INTO skill_mastery ({', '.join(cols)}) VALUES ({placeholders})",
+                vals,
+            )
+        else:
+            assignments = [f"{col} = ?" for col in updates]
+            assignments.append("updated_at = ?")
+            vals = [*updates.values(), now_iso, existing["id"]]
+            conn.execute(
+                f"UPDATE skill_mastery SET {', '.join(assignments)} WHERE id = ?",
+                vals,
+            )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM skill_mastery WHERE skill_key = ?", (key,)
+        ).fetchone()
+        return _row_to_skill_mastery(row) or {}
+    finally:
+        conn.close()
+
+
+def get_skill_mastery(
+    db_path: str | None = None,
+    *,
+    skill_name: str | None = None,
+    row_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Fetch a single skill_mastery row by normalized skill_name or integer row_id."""
+    conn = connect(db_path)
+    try:
+        if row_id is not None:
+            row = conn.execute(
+                "SELECT * FROM skill_mastery WHERE id = ?", (int(row_id),)
+            ).fetchone()
+        elif skill_name is not None:
+            key = normalize_skill_key(skill_name)
+            if not key:
+                return None
+            row = conn.execute(
+                "SELECT * FROM skill_mastery WHERE skill_key = ?", (key,)
+            ).fetchone()
+        else:
+            return None
+        return _row_to_skill_mastery(row)
+    finally:
+        conn.close()
+
+
+def list_skill_mastery(db_path: str | None = None) -> list[dict[str, Any]]:
+    """Return all tracked skill_mastery records ordered by most recently updated."""
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM skill_mastery ORDER BY updated_at DESC, id ASC"
+        ).fetchall()
+        return [r for row in rows if (r := _row_to_skill_mastery(row)) is not None]
+    finally:
+        conn.close()

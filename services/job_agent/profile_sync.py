@@ -19,11 +19,11 @@ from pypdf import PdfReader
 
 from services.job_agent.discord_bot.digest import send_discord_text
 from services.job_agent.schemas import ProfileUpdateDraft
-from services.private_llm.client import PrivateLLMClient
+from services.private_llm.client import PrivateLLMClient, extra_body_for, resolve_llm_target
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL_ID = "Qwen/Qwen2.5-14B-Instruct-AWQ"
+DEFAULT_MODEL_ID = "Qwen/Qwen3-14B-AWQ"
 DISCORD_API_BASE = "https://discord.com/api/v10"
 DISCORD_ATTACHMENT_HOSTS = {"cdn.discordapp.com", "media.discordapp.net"}
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
@@ -31,8 +31,10 @@ MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 _URL_RE = re.compile(r"https?://[^\s<>()]+", re.IGNORECASE)
 _GITHUB_USER_RE = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9-]+)(?:[/?#].*)?$", re.IGNORECASE)
 _GITHUB_ROOT_RE = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9-]+)/?$", re.IGNORECASE)
+_GITHUB_REPO_URL_RE = re.compile(r"^https?://(?:www\.)?github\.com/[^/]+/([^/?#]+)", re.IGNORECASE)
 _LINKEDIN_PROFILE_RE = re.compile(r"^https?://(?:[a-z]{2,3}\.)?linkedin\.com/in/[A-Za-z0-9_-]+/?$", re.IGNORECASE)
 _STRIP_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style)[^>]*>.*?</(?:script|style)>", re.IGNORECASE | re.DOTALL)
+_BLOCK_END_TAG_RE = re.compile(r"</(?:article|section|div|li|p|h[1-6]|tr)>", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _HREF_RE = re.compile(r"""href=["'](https://[^"'>\s]+)["']""", re.IGNORECASE)
 _ASSET_EXT_RE = re.compile(r"\.(?:css|js|png|jpe?g|svg|ico|woff2?|pdf)(?:[?#].*)?$", re.IGNORECASE)
@@ -707,9 +709,10 @@ async def fetch_portfolio_text(portfolio_url: str, client: httpx.AsyncClient) ->
             if len(hrefs) >= 20:
                 break
     cleaned = _STRIP_SCRIPT_STYLE_RE.sub(" ", resp.text)
+    cleaned = _BLOCK_END_TAG_RE.sub("\n", cleaned)
     cleaned = _HTML_TAG_RE.sub(" ", cleaned)
     cleaned = _REPLACE_PLACEHOLDER_RE.sub(" ", html.unescape(cleaned))
-    text = " ".join(cleaned.split())
+    text = "\n".join(" ".join(ln.split()) for ln in cleaned.splitlines() if ln.strip())
     if hrefs:
         text = f"{text}\nLinks: {', '.join(hrefs)}".strip()
     return text[:6000]
@@ -772,9 +775,13 @@ def _build_profile_messages(
         if already_parsed
         else ""
     )
+    from services.job_agent.agents.tailor_agent import _candidate_language
+
+    lang = _candidate_language(old_profile)
     system = (
         "Compare the candidate's existing profile.json against their resume, GitHub repos, and portfolio site. "
         "Return strict compact JSON matching ProfileUpdateDraft.\n"
+        f"- Write all prose and diff_notes strictly in {lang}.\n"
         "- Extract name, email, and location explicitly shown in the resume or existing profile (never leave name blank if shown). Leave phone empty; never store phone numbers.\n"
         "- Populate skill_groups, experience, projects (with verbatim repo/live-demo URLs in links and 1-sentence summaries), leadership, education, and certifications without inventing entries.\n"
         f"{omit_hint}"
@@ -801,20 +808,79 @@ _LOW_SIGNAL_REPO_RE = re.compile(
 )
 
 
+_CLAIM_STOPWORDS = _LINK_MATCH_STOPWORDS | {"rec", "sys", "app", "eval", "dev", "pro", "exp", "v1", "v2"}
+_CLAIM_NUM_RE = re.compile(r"\d+(?:\.\d+)?%?")
+
+
+def _project_slug_tokens(text: str) -> set[str]:
+    return {
+        t
+        for t in re.findall(r"[a-z0-9]+", (text or "").lower())
+        if len(t) >= 3 and t not in _CLAIM_STOPWORDS
+    }
+
+
+def _tokens_overlap(a: set[str], b: set[str], prefix_len: int = 4) -> bool:
+    if a & b:
+        return True
+    return any(x[:prefix_len] == y[:prefix_len] for x in a for y in b if len(x) >= prefix_len and len(y) >= prefix_len)
+
+
+def _claim_matches_project(text: str, proj: Mapping[str, Any]) -> bool:
+    prose = " ".join(
+        [
+            str(proj.get("name") or ""),
+            str(proj.get("summary") or ""),
+            *(str(h) for h in (proj.get("highlights") or [])),
+        ]
+    )
+    if not prose.strip():
+        return False
+    c_nums = set(_CLAIM_NUM_RE.findall(text))
+    p_nums = set(_CLAIM_NUM_RE.findall(prose))
+    if len(c_nums & p_nums) >= 2:
+        return True
+    c_toks = _project_slug_tokens(text)
+    p_toks = _project_slug_tokens(prose)
+    return len(c_toks & p_toks) >= 3
+
+
 def _merge_claims_with_parsed_cv(
     draft_claims: list[dict[str, Any]],
     parsed_cv: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Filter placeholder claims and ensure every parsed CV highlight has a grounded claim entry."""
+    """Filter placeholder/misattributed claims and ensure every parsed CV highlight has a grounded claim entry."""
     cleaned: list[dict[str, Any]] = []
     seen_texts: set[str] = set()
     used_ids: set[str] = set()
+    projects_ctx = [p for p in (parsed_cv.get("projects") or []) if isinstance(p, Mapping)]
 
     for c in draft_claims:
         text = " ".join(str(c.get("text") or "").split()).strip()
         cid = str(c.get("id") or "").strip()
         if not text or not cid or _REPLACE_PLACEHOLDER_RE.search(text):
             continue
+        if cid.lower().startswith("proj_") and projects_ctx:
+            slug_tokens = _project_slug_tokens(re.sub(r"_\d+$", "", cid.lower()[5:]))
+            text_tokens = _project_slug_tokens(text)
+            matching_projs = [p for p in projects_ctx if _claim_matches_project(text, p)]
+            if matching_projs:
+                if slug_tokens and not any(
+                    _tokens_overlap(slug_tokens, _project_slug_tokens(str(p.get("name") or "")))
+                    for p in matching_projs
+                ):
+                    p_slug = re.sub(r"[^a-z0-9]+", "_", str(matching_projs[0].get("name") or "proj").lower()).strip("_")[:16] or "proj"
+                    idx = 1
+                    while f"proj_{p_slug}_{idx:02d}" in used_ids:
+                        idx += 1
+                    cid = f"proj_{p_slug}_{idx:02d}"
+            elif slug_tokens and not _tokens_overlap(slug_tokens, text_tokens):
+                named_projs = [
+                    p for p in projects_ctx
+                    if _tokens_overlap(slug_tokens, _project_slug_tokens(str(p.get("name") or "")))
+                ]
+                if named_projs:
+                    continue
         norm = text.lower()
         if norm in seen_texts:
             continue
@@ -844,7 +910,8 @@ def _merge_claims_with_parsed_cv(
 
     for proj in parsed_cv.get("projects") or []:
         slug = re.sub(r"[^a-z0-9]+", "_", str(proj.get("name") or "proj").lower()).strip("_")[:16] or "proj"
-        for h in proj.get("highlights") or []:
+        proj_texts = proj.get("highlights") or ([proj.get("summary")] if proj.get("summary") else [])
+        for h in proj_texts:
             _add_claim(f"proj_{slug}", "project", str(h))
 
     for edu in parsed_cv.get("education") or []:
@@ -864,6 +931,7 @@ async def sync_profile_from_discord(
     profile_path: str = "./config/profile.json",
     model_id: str | None = None,
     force: bool = False,
+    prefer_batch: bool = True,
     llm_client: PrivateLLMClient | None = None,
     http_client: httpx.AsyncClient | None = None,
     env: Mapping[str, str] | None = None,
@@ -884,9 +952,7 @@ async def sync_profile_from_discord(
         raise KeyError("DISCORD_CHAT_CHANNEL_ID or DISCORD_ALERTS_CHANNEL_ID")
     if direct_message is None and not bot_token:
         raise KeyError("DISCORD_BOT_TOKEN")
-    resolved_model = (
-        model_id or src_env.get("PRIVATE_LLM_MODEL") or src_env.get("OPENAI_MODEL") or DEFAULT_MODEL_ID
-    ).strip()
+    llm_url, resolved_model = resolve_llm_target(src_env, prefer_batch=prefer_batch, model_id=model_id)
 
     p_path = Path(profile_path)
     old_profile: dict[str, Any] = (
@@ -973,15 +1039,11 @@ async def sync_profile_from_discord(
         if not any([resume_text, github_summary, portfolio_text]):
             return {"updated": False, "reason": "empty_inputs", "profile_version": old_ver}
 
-        extra_body = (
-            {"chat_template_kwargs": {"enable_thinking": False}}
-            if "qwen3" in resolved_model.lower()
-            else None
-        )
+        extra_body = extra_body_for(resolved_model)
         draft: ProfileUpdateDraft | None = None
         owns_llm = llm_client is None
         llm = llm_client or PrivateLLMClient(
-            base_url=src_env.get("PRIVATE_LLM_URL") or src_env.get("OPENAI_BASE_URL"),
+            base_url=llm_url,
             api_key=src_env.get("PRIVATE_LLM_API_KEY") or src_env.get("OPENAI_API_KEY"),
         )
         try:
@@ -1043,29 +1105,60 @@ async def sync_profile_from_discord(
             or ""
         ).strip()
 
-        merged_skill_groups = (
+        raw_skill_groups = (
             parsed_cv.get("skill_groups")
             or (draft.skill_groups if draft else {})
             or old_profile.get("skill_groups")
             or {}
         )
-        category_headings_lower = {str(k).strip().lower() for k in merged_skill_groups} | _SKILL_CATEGORY_HEADINGS
+        merged_skill_groups: dict[str, list[str]] = {
+            str(k): [str(x).strip() for x in (v or []) if str(x).strip()]
+            for k, v in raw_skill_groups.items()
+            if str(k).strip()
+        }
+        category_headings_lower = {k.lower() for k in merged_skill_groups} | _SKILL_CATEGORY_HEADINGS
         parsed_skills = list(parsed_cv.get("skills") or [])
         draft_skills = list(draft.skills) if draft else []
+        old_skills_list = [str(s).strip() for s in (old_profile.get("skills") or []) if str(s).strip()]
         if parsed_skills:
             merged_skills = list(parsed_skills)
-            seen_sk = {s.lower() for s in merged_skills}
-            for s in draft_skills:
-                s_clean = str(s).strip()
-                if s_clean and s_clean.lower() not in seen_sk and s_clean.lower() not in category_headings_lower:
-                    seen_sk.add(s_clean.lower())
-                    merged_skills.append(s_clean)
         else:
             merged_skills = [
                 str(s).strip()
                 for s in draft_skills
                 if str(s).strip() and str(s).strip().lower() not in category_headings_lower
-            ] or draft_skills or list(old_profile.get("skills") or [])
+            ] or draft_skills or list(old_skills_list)
+
+        seen_sk = {s.lower() for s in merged_skills}
+        for s in [*draft_skills, *old_skills_list]:
+            s_clean = str(s).strip()
+            if s_clean and s_clean.lower() not in seen_sk and s_clean.lower() not in category_headings_lower:
+                seen_sk.add(s_clean.lower())
+                merged_skills.append(s_clean)
+
+        if merged_skill_groups:
+            old_skill_to_group: dict[str, str] = {}
+            for gname, gitems in (old_profile.get("skill_groups") or {}).items():
+                if isinstance(gitems, list):
+                    for gs in gitems:
+                        gs_low = str(gs).strip().lower()
+                        if gs_low and gs_low not in old_skill_to_group:
+                            old_skill_to_group[gs_low] = str(gname).strip()
+            grouped_lower = {
+                s.lower()
+                for vals in merged_skill_groups.values()
+                for s in vals
+                if s
+            }
+            for s_clean in merged_skills:
+                s_low = s_clean.lower()
+                if s_low in grouped_lower:
+                    continue
+                target_group = old_skill_to_group.get(s_low, "")
+                if target_group not in merged_skill_groups:
+                    target_group = "ML & AI" if "ML & AI" in merged_skill_groups else "Additional Skills"
+                merged_skill_groups.setdefault(target_group, []).append(s_clean)
+                grouped_lower.add(s_low)
 
         old_skills = {s.lower() for s in old_profile.get("skills", [])}
         added_skills = [s for s in merged_skills if s.lower() not in old_skills]
@@ -1124,6 +1217,18 @@ async def sync_profile_from_discord(
                     return ep
             return None
 
+        def _link_matches_project(url: str, project_name: str) -> bool:
+            m = _GITHUB_REPO_URL_RE.match(url.strip())
+            if not m:
+                return True
+            repo = re.sub(r"\.git$", "", m.group(1), flags=re.IGNORECASE)
+            rk, pk = _proj_key(repo), _proj_key(project_name)
+            if rk and pk and (rk == pk or (min(len(rk), len(pk)) >= 5 and (rk in pk or pk in rk))):
+                return True
+            r_toks = _project_slug_tokens(repo)
+            p_toks = _project_slug_tokens(project_name)
+            return bool(r_toks and p_toks and _tokens_overlap(r_toks, p_toks, prefix_len=5))
+
         merged_projects: list[dict[str, Any]] = []
         for cp in parsed_cv.get("projects") or []:
             entry = {**cp, "links": _safe_links(cp.get("links"), allowed=observed_urls)}
@@ -1135,12 +1240,17 @@ async def sync_profile_from_discord(
             dp_key = _proj_key(dp_name)
             if not dp_name or not dp_key:
                 continue
-            dp_links = _safe_links(dp.get("links"), allowed=observed_urls)
+            dp_links = [
+                u
+                for u in _safe_links(dp.get("links"), allowed=observed_urls)
+                if _link_matches_project(u, dp_name)
+            ]
             match = _find_project_match(merged_projects, dp_name, dp_links)
             if match is not None:
+                match_name = str(match.get("name") or dp_name)
                 match_links = list(match.get("links") or [])
                 for u in dp_links:
-                    if u not in match_links:
+                    if u not in match_links and _link_matches_project(u, match_name):
                         match_links.append(u)
                 match["links"] = match_links
                 if not str(match.get("stack") or "").strip() and str(dp.get("stack") or "").strip():

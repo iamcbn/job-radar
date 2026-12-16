@@ -197,3 +197,22 @@ class WeeklyGrowthSprint(BaseModel):
     micro_project_steps: list[str] = Field(..., min_length=1, max_length=5)
     estimated_hours: int = Field(..., ge=1, le=20)
     rationale: str = Field(..., min_length=1)
+
+
+class GrowthDefenseQuestions(BaseModel):
+    """Targeted code-defense or delayed retention questions grounded in candidate code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    questions: list[str] = Field(..., min_length=1, max_length=3)
+
+
+class GrowthDefenseGrade(BaseModel):
+    """Structured rubric grade for Gate 2 code defense or Gate 3 delayed retention."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    score: int = Field(..., ge=0, le=100)
+    passed: bool
+    feedback: str = Field(..., min_length=1)
+    missing_concepts: list[str] = Field(default_factory=list)

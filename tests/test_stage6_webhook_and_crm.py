@@ -2179,3 +2179,153 @@ def test_fintech_domestic_job_filters_biochem_protein_junk_and_timezone(tmp_path
     assert "media-recommender" in synced_names
     assert "janedoe.github.io" not in synced_names
     assert "skills-github-pages" not in synced_names
+
+
+def test_profile_sync_preserves_skills_and_blocks_cross_project_contamination(tmp_path: Path):
+    from services.job_agent.profile_sync import fetch_portfolio_text, sync_profile_from_discord
+    from services.job_agent.schemas import ProfileClaim, ProfileProject, ProfileUpdateDraft
+
+    sample_cv = (
+        "JANE DOE\nToronto, Canada | jane@example.com\n\n"
+        "TECHNICAL SKILLS\n"
+        "Languages & Libraries: Python, SQL, Scikit-learn\n"
+        "ML & AI: NLP, RAG\n"
+        "MLOps & Deployment: FastAPI, Docker\n\n"
+        "PROJECTS\n"
+        "Media Recommendation System (In Progress)\n"
+        "Stack: Python, FastAPI\n"
+        "- Built a two-stage neural retrieval pipeline using MiniLM embeddings.\n"
+    )
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                "profile_version": 3,
+                "skills": ["Python", "SQL", "PyTorch", "XGBoost", "vLLM", "Modal"],
+                "skill_groups": {
+                    "ML & AI": ["NLP", "PyTorch", "XGBoost"],
+                    "MLOps & Deployment": ["FastAPI", "vLLM", "Modal"],
+                },
+                "projects": [
+                    {
+                        "name": "Internal Analytics Engine (Private Repo)",
+                        "summary": "75-item labeled benchmark: 100% precision (10/10), 0.79 Spearman rho, 3.66 s per item.",
+                        "links": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    portfolio_html = (
+        "<html><body>"
+        "<article><h3>Media Recommender</h3><p>Two-stage neural retrieval.</p></article>"
+        "<article><h3>Open Analytics</h3><p>On a 75-item labeled benchmark: 100% precision (10/10), 0.79 Spearman rho.</p>"
+        "<a href='https://github.com/janedoe/open-analytics'>Repo</a></article>"
+        "</body></html>"
+    )
+
+    def dc_handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "/messages" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "m_hygiene_1",
+                        "content": "!profile https://github.com/janedoe https://janedoe.example.dev/",
+                        "attachments": [
+                            {"filename": "cv.txt", "url": "https://cdn.discordapp.com/1/cv.txt", "size": len(sample_cv)}
+                        ],
+                    }
+                ],
+            )
+        if url.startswith("https://cdn.discordapp.com/"):
+            return httpx.Response(200, text=sample_cv)
+        if url.startswith("https://janedoe.example.dev/"):
+            return httpx.Response(200, text=portfolio_html)
+        if url.startswith("https://api.github.com/users/janedoe/repos"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "media-recommender",
+                        "description": "Two-stage neural recommender",
+                        "language": "Python",
+                        "topics": ["fastapi"],
+                        "stargazers_count": 3,
+                        "fork": False,
+                        "html_url": "https://github.com/janedoe/media-recommender",
+                    },
+                    {
+                        "name": "open-analytics",
+                        "description": "Analytics benchmark tool",
+                        "language": "Python",
+                        "topics": ["analytics"],
+                        "stargazers_count": 5,
+                        "fork": False,
+                        "html_url": "https://github.com/janedoe/open-analytics",
+                    },
+                ],
+            )
+        return httpx.Response(404)
+
+    def sync_llm(_: httpx.Request) -> httpx.Response:
+        draft = ProfileUpdateDraft(
+            name="Jane Doe",
+            candidate_summary="ML Engineer.",
+            skills=["Python", "SQL"],
+            projects=[
+                ProfileProject(
+                    name="Media Recommendation System (In Progress)",
+                    links=[
+                        "https://github.com/janedoe/media-recommender",
+                        "https://github.com/janedoe/open-analytics",
+                    ],
+                )
+            ],
+            claims=[
+                ProfileClaim(
+                    id="proj_media_rec_sys_01",
+                    category="projects",
+                    text="On a 75-item labeled benchmark: 100% precision (10/10), 0.79 Spearman rho, at 3.66 s per item.",
+                )
+            ],
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": draft.model_dump_json()}}]})
+
+    async def _run():
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(dc_handler)) as http,
+            PrivateLLMClient(base_url="https://llm.local", api_key="k", transport=httpx.MockTransport(sync_llm)) as llm,
+        ):
+            port_txt = await fetch_portfolio_text("https://janedoe.example.dev/", http)
+            res = await sync_profile_from_discord(
+                profile_path=str(profile_path),
+                llm_client=llm,
+                http_client=http,
+                env={"DISCORD_BOT_TOKEN": "tok", "DISCORD_CHAT_CHANNEL_ID": "c1"},
+                post_summary=False,
+            )
+            return port_txt, res
+
+    port_txt, _ = asyncio.run(_run())
+    assert "Media Recommender\nTwo-stage neural retrieval." in port_txt
+    saved = json.loads(profile_path.read_text(encoding="utf-8"))
+
+    for expected in ("PyTorch", "XGBoost", "vLLM", "Modal"):
+        assert expected in saved["skills"]
+    assert "PyTorch" in saved["skill_groups"]["ML & AI"]
+    assert "XGBoost" in saved["skill_groups"]["ML & AI"]
+    assert "vLLM" in saved["skill_groups"]["MLOps & Deployment"]
+    assert "Modal" in saved["skill_groups"]["MLOps & Deployment"]
+
+    by_name = {p["name"]: p for p in saved["projects"]}
+    assert by_name["Media Recommendation System (In Progress)"]["links"] == ["https://github.com/janedoe/media-recommender"]
+    assert "open-analytics" in by_name
+    assert by_name["open-analytics"]["links"] == ["https://github.com/janedoe/open-analytics"]
+
+    claim_ids = {c["id"]: c["text"] for c in saved["claims"]}
+    assert "proj_media_rec_sys_01" not in claim_ids
+    assert any("75-item labeled benchmark" in t for t in claim_ids.values())

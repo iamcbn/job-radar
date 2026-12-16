@@ -202,3 +202,55 @@ def test_client_follows_modal_303_redirect() -> None:
     raw = asyncio.run(_run())
     assert methods == ["POST", "GET"]
     assert TrustAssessment.model_validate_json(raw).trust_score == 91
+
+
+def test_two_model_routing_vllm_cmd_and_enforce_auth_rules() -> None:
+    from services.job_agent.agents.fit_agent import enforce_auth_rules
+    from services.job_agent.schemas import FitExtraction
+    from services.private_llm.client import extra_body_for, resolve_llm_target
+
+    assert private_llm_app.DEFAULT_MODEL_ID == "Qwen/Qwen3-14B-AWQ"
+    assert private_llm_app.BATCH_MODEL_ID == "google/gemma-4-26B-A4B-it"
+    assert hasattr(private_llm_app, "serve_batch")
+    assert extra_body_for("Qwen/Qwen3-14B-AWQ") == {"chat_template_kwargs": {"enable_thinking": False}}
+    cmd = private_llm_app.build_vllm_cmd("Qwen/Qwen3-14B-AWQ", "k")
+    assert cmd[cmd.index("--dtype") + 1] == "half"
+
+    assert resolve_llm_target(
+        {
+            "PRIVATE_LLM_URL": "https://l4.modal.run",
+            "BATCH_LLM_URL": "https://l40s.modal.run",
+        },
+        prefer_batch=True,
+    ) == ("https://l40s.modal.run", "google/gemma-4-26B-A4B-it")
+    assert resolve_llm_target(
+        {"PRIVATE_LLM_URL": "https://l4.modal.run"},
+        prefer_batch=True,
+    ) == ("https://l4.modal.run", "Qwen/Qwen3-14B-AWQ")
+    assert resolve_llm_target(
+        {
+            "PRIVATE_LLM_URL": "https://l4.modal.run",
+            "BATCH_LLM_URL": "https://l40s.modal.run",
+        },
+        prefer_batch=False,
+    ) == ("https://l4.modal.run", "Qwen/Qwen3-14B-AWQ")
+
+    profile = {"work_authorization": {"local_locations": ["Toronto", "Canada"], "allowed_modes": ["remote_worldwide", "local"]}}
+    dummy_discard = FitExtraction(
+        fit_score=80,
+        auth_tag="discard",
+        path_b_signals=[],
+        decision="apply_path_a",
+        missing_skills=[],
+        rationale="test",
+    )
+    assert enforce_auth_rules(
+        {"title": "Data Analyst", "location": "Toronto, Canada", "is_remote": False, "description": "Onsite role."},
+        dummy_discard,
+        profile=profile,
+    ).auth_tag == "keep_remote"
+    assert enforce_auth_rules(
+        {"title": "ML Engineer", "location": "Berlin, Germany", "is_remote": False, "description": "Onsite."},
+        dummy_discard.model_copy(update={"auth_tag": "keep_remote"}),
+        profile=profile,
+    ).auth_tag == "discard"

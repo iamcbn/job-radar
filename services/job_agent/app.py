@@ -18,6 +18,13 @@ image = (
     .add_local_dir("config", remote_path="/root/config", ignore=["profile.json"])
 )
 
+growth_sandbox_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("git")
+    .pip_install("pytest", "httpx", "pydantic", "pypdf")
+    .add_local_dir("services", remote_path="/root/services")
+)
+
 
 def download_minilm() -> None:
     """Bake all-MiniLM-L6-v2 weights into the CPU prerank image."""
@@ -475,6 +482,16 @@ def handle_button_action(action: str, job_id: int, interaction_token: str) -> di
     )
 
 
+@app.function(image=growth_sandbox_image, timeout=90)
+def run_growth_sandbox(repo_url: str, target_path: str = "") -> dict:
+    """Secretless, volumeless sandbox that clones a public GitHub repo and runs pytest."""
+    if "/root" not in sys.path:
+        sys.path.insert(0, "/root")
+    from services.job_agent.agents.growth_agent import run_sandbox_pytest
+
+    return run_sandbox_pytest(repo_url, target_path)
+
+
 @app.function(
     image=image,
     volumes={"/data": job_volume},
@@ -491,7 +508,7 @@ def handle_slash_command(
     channel_id: str,
     interaction_token: str,
 ) -> dict:
-    """Async Modal worker for Discord slash commands (/ask, /jobs, /stats, /profile)."""
+    """Async Modal worker for Discord slash commands (/ask, /jobs, /stats, /profile, /growth)."""
     import asyncio
 
     if "/root" not in sys.path:
@@ -508,6 +525,7 @@ def handle_slash_command(
             db_path="/data/job_agent.db",
             profile_path="/data/profile.json",
             on_saved=job_volume.commit.aio,
+            sandbox_runner=run_growth_sandbox.remote.aio,
         )
     )
 

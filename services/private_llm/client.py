@@ -3,11 +3,35 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel
+
+DEFAULT_INTERACTIVE_MODEL_ID = "Qwen/Qwen3-14B-AWQ"
+DEFAULT_BATCH_MODEL_ID = "google/gemma-4-26B-A4B-it"
+
+
+def resolve_llm_target(
+    env: Mapping[str, str],
+    *,
+    prefer_batch: bool = False,
+    model_id: str | None = None,
+) -> tuple[str, str]:
+    """Resolve (base_url, model_id) for batch L40S vs interactive L4 endpoints, falling back to PRIVATE_LLM_* / OPENAI_*."""
+    batch_url = (env.get("BATCH_LLM_URL") or "").strip()
+    if prefer_batch and batch_url:
+        resolved_model = (model_id or env.get("BATCH_LLM_MODEL") or DEFAULT_BATCH_MODEL_ID).strip()
+        return batch_url, resolved_model
+    priv_url = (env.get("PRIVATE_LLM_URL") or env.get("OPENAI_BASE_URL") or "").strip()
+    resolved_model = (
+        model_id
+        or env.get("PRIVATE_LLM_MODEL")
+        or env.get("OPENAI_MODEL")
+        or DEFAULT_INTERACTIVE_MODEL_ID
+    ).strip()
+    return priv_url, resolved_model
 
 
 def _is_localhost_url(url: str) -> bool:
@@ -16,8 +40,11 @@ def _is_localhost_url(url: str) -> bool:
 
 
 def extra_body_for(model: str) -> dict[str, Any] | None:
-    """Disable thinking blocks on Qwen3 models where schema/short replies expect direct content."""
-    return {"chat_template_kwargs": {"enable_thinking": False}} if "qwen3" in model.lower() else None
+    """Disable thinking blocks on Qwen3 thinking-capable models; skip non-thinking Instruct-2507."""
+    low = model.lower()
+    if "qwen3" in low and "instruct-2507" not in low:
+        return {"chat_template_kwargs": {"enable_thinking": False}}
+    return None
 
 
 class PrivateLLMClient:
@@ -29,7 +56,7 @@ class PrivateLLMClient:
         api_key: str | None = None,
         *,
         max_concurrency: int = 8,
-        first_read_timeout: float = 180.0,
+        first_read_timeout: float = 300.0,
         read_timeout: float = 60.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:

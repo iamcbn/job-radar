@@ -15,9 +15,19 @@ if TYPE_CHECKING:
     import httpx
 
 ALLOWED_ACTIONS = frozenset(
-    {"approve", "pathb_keep", "pathc_keep", "skip", "flag_fake", "outreach_sent", "outreach_replied"}
+    {
+        "approve",
+        "pathb_keep",
+        "pathc_keep",
+        "skip",
+        "flag_fake",
+        "outreach_sent",
+        "outreach_replied",
+        "growth_promote",
+        "growth_keep",
+    }
 )
-ALLOWED_COMMANDS = frozenset({"ask", "jobs", "stats", "profile"})
+ALLOWED_COMMANDS = frozenset({"ask", "jobs", "stats", "profile", "growth"})
 
 
 def verify_discord_signature(
@@ -330,6 +340,31 @@ async def execute_button_action(
             )
             await _patch_interaction_original(http, app_id, interaction_token, status_msg)
             return {"ok": updated, "action": action, "job_id": job_id}
+
+        if action == "growth_promote":
+            from services.job_agent.agents.growth_agent import promote_mastered_skill
+
+            res = promote_mastered_skill(db_path, profile_path, row_id=job_id, now=now)
+            if res.get("ok"):
+                await _commit_callback()
+                msg = f"✅ Promoted **{res['skill']}** to `profile.json` (`v{res['profile_version']}`) with grounded claim `{res['claim_id']}`."
+            else:
+                msg = f"ℹ️ {res.get('error') or 'Could not promote skill.'}"
+            await _patch_interaction_original(http, app_id, interaction_token, msg)
+            return {**res, "action": action, "skill_row_id": job_id}
+
+        if action == "growth_keep":
+            from services.job_agent.db import get_skill_mastery
+
+            row = get_skill_mastery(db_path, row_id=job_id)
+            sname = row["skill_name"] if row else f"skill #{job_id}"
+            await _patch_interaction_original(
+                http,
+                app_id,
+                interaction_token,
+                f"📚 Kept **{sname}** in practice queue (promote anytime with `/growth action:promote skill:{sname}`).",
+            )
+            return {"ok": True, "action": action, "skill_row_id": job_id, "skill": sname}
 
         raise ValueError(f"Unsupported action: {action}")
     finally:

@@ -7,9 +7,12 @@ import re
 from typing import Any
 
 from services.job_agent.filters.rules import (
+    TargetingConfig,
     _clean_text,
+    apply_rules,
     compile_specific_target_regex,
     extract_target_role_terms,
+    is_local_location,
     is_off_target_role_title,
     user_targets_clinical_profession,
 )
@@ -65,6 +68,34 @@ def penalize_off_target_role_fit(
             "rationale": f"{fit.rationale} [Penalty: off-target role outside candidate target search]".strip(),
         }
     )
+
+
+def enforce_auth_rules(
+    job: dict[str, Any],
+    fit: FitExtraction,
+    profile: dict[str, Any] | None = None,
+) -> FitExtraction:
+    """Deterministically enforce local_locations preservation and configured work-auth boundaries."""
+    cfg = TargetingConfig.from_profile(profile)
+    title = str(job.get("title") or "")
+    location = str(job.get("location") or "")
+    desc = str(job.get("description") or "")
+    is_remote = bool(job.get("is_remote", False))
+    rr = apply_rules(title, location, desc, is_remote, config=cfg)
+    flags = set(rr.rule_flags) | set(job.get("rule_flags") or [])
+
+    if "auth:excluded" in flags:
+        resolved = "discard"
+    elif is_local_location(location, title, cfg.local_locations):
+        resolved = "keep_remote"
+    elif rr.auth_tag in ("keep_visa", "keep_remote"):
+        resolved = rr.auth_tag
+    elif rr.auth_tag == "discard":
+        resolved = "keep_visa" if fit.auth_tag == "keep_visa" else "discard"
+    else:
+        resolved = fit.auth_tag
+
+    return fit.model_copy(update={"auth_tag": resolved}) if resolved != fit.auth_tag else fit
 
 
 def build_fit_messages(job: dict[str, Any], profile: dict[str, Any]) -> list[dict[str, str]]:
@@ -158,9 +189,10 @@ async def _score_one_fit(
             max_tokens=768,
             extra_body=extra_body,
         )
-        return penalize_off_target_role_fit(
+        fit = penalize_off_target_role_fit(
             job, FitExtraction.model_validate_json(raw), profile=profile
         )
+        return enforce_auth_rules(job, fit, profile=profile)
     except Exception as exc:
         logger.warning("FitAgent failed for job %s (%s): %s", job.get("id"), job.get("title"), exc)
         return None

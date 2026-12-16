@@ -184,8 +184,41 @@ _NON_ENGLISH_WORDS_RE = re.compile(
 )
 
 
+_US_LOCATION_RE = re.compile(
+    r"\b(?:united\s+states|usa|u\.s\.a?\.?|america|new\s+york|san\s+francisco|california|texas|"
+    r"seattle|austin|boston|chicago|est|edt|cst|cdt|mst|mdt|pst|pdt|utc-[5-8])\b",
+    re.IGNORECASE,
+)
+_UK_COMMONWEALTH_LOCATION_RE = re.compile(
+    r"\b(?:uk|u\.k\.|united\s+kingdom|britain|british|england|scotland|wales|london|ireland|dublin|"
+    r"nigeria|lagos|abuja|ghana|kenya|south\s+africa|australia|new\s+zealand|india|singapore|"
+    r"hong\s+kong|malaysia|europe|eu|uk/eu|germany|france|netherlands|spain|utc\+1|gmt|bst|wat)\b",
+    re.IGNORECASE,
+)
+
+
 def _candidate_language(profile: Mapping[str, Any]) -> str:
-    return str(profile.get("language") or profile.get("preferred_language") or "English").strip() or "English"
+    raw = str(profile.get("language") or profile.get("preferred_language") or "").strip()
+    if raw and raw.lower() != "english":
+        return raw
+    work_auth = profile.get("work_authorization") or {}
+    local_locs = work_auth.get("local_locations") or []
+    loc_blob = " ".join(
+        str(x)
+        for x in (
+            profile.get("location"),
+            profile.get("local_location"),
+            profile.get("display_location"),
+            work_auth.get("citizenship"),
+            *(local_locs if isinstance(local_locs, list) else []),
+        )
+        if x
+    )
+    if _UK_COMMONWEALTH_LOCATION_RE.search(loc_blob) and not _US_LOCATION_RE.search(loc_blob):
+        return "British English"
+    if _US_LOCATION_RE.search(loc_blob):
+        return "American English"
+    return "English"
 
 
 def _check_language_violations(
@@ -193,7 +226,7 @@ def _check_language_violations(
     profile: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     lang = _candidate_language(profile)
-    if lang.lower().startswith("en") and len(_NON_ENGLISH_WORDS_RE.findall(text or "")) >= 3:
+    if (lang.lower().startswith("en") or "english" in lang.lower()) and len(_NON_ENGLISH_WORDS_RE.findall(text or "")) >= 3:
         return [
             {
                 "type": "wrong_language",
@@ -890,7 +923,7 @@ async def generate_cover_letter_with_grounding(
         return fallback_cover_letter(job, profile)
 
     resolved_model = (
-        model or src_env.get("PRIVATE_LLM_MODEL") or src_env.get("OPENAI_MODEL") or "Qwen/Qwen2.5-14B-Instruct-AWQ"
+        model or src_env.get("PRIVATE_LLM_MODEL") or src_env.get("OPENAI_MODEL") or "Qwen/Qwen3-14B-AWQ"
     ).strip()
     company = str(job.get("company") or "").strip()
     title = str(job.get("title") or "").strip()
@@ -1070,7 +1103,7 @@ async def generate_tailored_summary_with_grounding(
         return fallback_tailored_summary(job, profile)
 
     resolved_model = (
-        model or src_env.get("PRIVATE_LLM_MODEL") or src_env.get("OPENAI_MODEL") or "Qwen/Qwen2.5-14B-Instruct-AWQ"
+        model or src_env.get("PRIVATE_LLM_MODEL") or src_env.get("OPENAI_MODEL") or "Qwen/Qwen3-14B-AWQ"
     ).strip()
     company = str(job.get("company") or "").strip()
     title = str(job.get("title") or "").strip()

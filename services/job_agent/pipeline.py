@@ -38,9 +38,9 @@ from services.job_agent.discord_bot.digest import (
     send_discord_text,
 )
 from services.job_agent.schemas import FitExtraction
-from services.private_llm.client import PrivateLLMClient
+from services.private_llm.client import PrivateLLMClient, resolve_llm_target
 
-DEFAULT_MODEL_ID = "Qwen/Qwen2.5-14B-Instruct-AWQ"
+DEFAULT_MODEL_ID = "Qwen/Qwen3-14B-AWQ"
 
 _TAILOR_PRIORITY = {
     ROUTE_PATH_A: 0,
@@ -84,12 +84,7 @@ async def run_daily_pipeline(
 ) -> dict[str, Any]:
     """Execute Stage 5 scoring, deterministic comp routing, grounded drafting, and optional Discord delivery."""
     src_env = env if env is not None else os.environ
-    resolved_model = (
-        model_id
-        or src_env.get("PRIVATE_LLM_MODEL")
-        or src_env.get("OPENAI_MODEL")
-        or DEFAULT_MODEL_ID
-    ).strip()
+    llm_url, resolved_model = resolve_llm_target(src_env, prefer_batch=True, model_id=model_id)
 
     init_db(db_path)
     profile = json.loads(Path(profile_path).read_text(encoding="utf-8"))
@@ -129,7 +124,7 @@ async def run_daily_pipeline(
 
     owns_llm = llm_client is None
     client = llm_client or PrivateLLMClient(
-        base_url=src_env.get("PRIVATE_LLM_URL") or src_env.get("OPENAI_BASE_URL"),
+        base_url=llm_url,
         api_key=src_env.get("PRIVATE_LLM_API_KEY") or src_env.get("OPENAI_API_KEY"),
         max_concurrency=8,
     )
